@@ -10,6 +10,7 @@ import { extOf, head, imageFits, imageInfo, mediaKey, serveObject } from "./stor
 import { claimSpeech, mayHaveSpeech, mayTranscribe, speechView, storedTranscript } from "./speech";
 import { allowance } from "./billing";
 import { importLink } from "./imports";
+import { importProduct } from "./product-import";
 import { planById } from "../shared/plans";
 
 // The owner's media: uploads (images, videos, audio) in authenticated 8 MiB parts, videos imported from a link
@@ -149,6 +150,11 @@ media.post("/uploads/:id/complete", async (c) => {
     await failAsset(c.env, a.id, "Video and audio uploads are being set up. Please try again soon.");
   }
   return c.json({ asset: assetView(await ownedAsset(c.env, user.id, a.id)) });
+});
+/** A product read from its shop page, for a product ad: its name, description and price, and its photos kept as uploads. */
+media.post("/product", async (c) => {
+  const { url } = z.object({ url: z.string().trim().min(8).max(2000) }).parse(await c.req.json());
+  return c.json(await importProduct(c.env, c.get("user"), url));
 });
 /** Imports a video from a link (a video file, or a Dropbox or Google Drive share link); it is downloaded, then checked. */
 media.post("/imports", async (c) => {

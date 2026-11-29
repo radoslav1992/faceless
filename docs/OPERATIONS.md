@@ -87,6 +87,10 @@ under `/api/admin` answers 404 to anyone else.
   photos (MiniMax H3 Max, about $0.08 a second), under a recorded voiceover, subtitles and music. A 15-second ad is
   7 credits and costs about $1.20 in clips plus three pictures and the voice. To take a style back to
   administrators only, mark its template `test: true` in `shared/templates.ts` (it then leaves the public pages).
+  **Product page**: pasting the link of a product's shop page fills the form with its photos, name, description and
+  price (also in the Assistant: "make an ad for this link"). It reads what shops publish for search engines; pages
+  that draw themselves in the browser or block automatic visitors (large marketplaces often do) answer "This page
+  couldn't be opened" or "We couldn't find a product", and the owner uploads the photos instead.
   Everyone's ads are filmed with one model, the site's: MiniMax H3 Max unless `AD_MODEL` names another (`heygen`,
   `seedance`, `seedance-25`; no deploy needed). Only administrators see the form's **Video model**, to compare the
   four (HeyGen's only on a site with `HEYGEN_API_KEY`): MiniMax H3 Max shot by shot (above); HeyGen Video 1 shot by shot, from
