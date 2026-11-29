@@ -25,7 +25,7 @@ type Live = {
 
 /** What each tool is doing, in words. */
 const STEPS: Record<string, string> = {
-  write_draft: "Writing the draft", edit_draft: "Changing the draft", get_draft: "Reading the draft", search_library: "Searching the library",
+  import_product: "Reading the product's page", write_draft: "Writing the draft", edit_draft: "Changing the draft", get_draft: "Reading the draft", search_library: "Searching the library",
   list_my_files: "Looking at your files", list_voices: "Looking at the voices", show_media: "Showing media", make_video: "Making the video",
   get_video: "Checking the video", list_videos: "Looking at your videos", list_video_types: "Looking at the video types", get_account: "Checking your credits",
   load_skill: "Loading a skill", list_series: "Looking at your series", set_series_status: "Updating the series", list_long_videos: "Looking at your long videos",

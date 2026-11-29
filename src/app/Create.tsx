@@ -2,7 +2,7 @@ import { t as say } from "../../shared/i18n";
 import { SITE } from "../../shared/site";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { ArrowLeft, ImagePlus, Repeat, Search, Wand2, X } from "lucide-react";
+import { ArrowLeft, ImagePlus, Link2, Repeat, Search, Wand2, X } from "lucide-react";
 import { api, errorText, fileUrl, newKey, post, useAuth } from "../lib";
 import { Switch, useToast } from "../ui";
 import { StyleArt } from "../art";
@@ -132,6 +132,9 @@ export function Create() {
   const [spec, setSpec] = useState<StorySpec | null>(null);
   const [writing, setWriting] = useState(false);
   const [making, setMaking] = useState(false);
+  // A product ad's page (server/product-import.ts): its link, and whether it is being read.
+  const [page, setPage] = useState("");
+  const [reading, setReading] = useState(false);
   const [key] = useState(newKey);
   // A story pasted as a topic, taken to Text to video with the choices made so far (see the hint under the topic).
   const carry = useRef<Partial<Form> | null>(null);
@@ -174,6 +177,20 @@ export function Create() {
   const cinematic = canFilm && form.film;
   const ready = !!t && (ad ? form.photos.length > 0 && form.prompt.trim().length >= 2 : t.kind === "script" ? form.script.trim().length >= 20 : t.kind === "mashup" ? true : t.kind === "backdrop" ? true : form.prompt.trim().length >= 2 || template === "random");
   const peopled = withPeople && form.people.length > 0;
+  /** Reads the product's page: its photos join the ones chosen, its name and words fill what is still empty. */
+  const readPage = async () => {
+    setReading(true);
+    try {
+      const p = await post<{ name: string; description: string; price: string; photos: string[] }>("/media/product", { url: page });
+      const words = [p.description, p.price && `${say("Price")}: ${p.price}`].filter(Boolean).join(" ");
+      setForm((f) => ({ ...f, photos: [...new Set([...f.photos, ...p.photos])].slice(0, PRODUCT_PHOTOS_MAX), productName: f.productName || p.name, prompt: f.prompt || words.slice(0, STORY_MAX_CHARS) }));
+      toast(p.photos.length ? "The product's page was read: check its photos and what the ad should say." : "We read the product's name and description, but couldn't fetch its photos. Add them yourself.", p.photos.length ? "good" : "info");
+    } catch (e) {
+      toast(errorText(e), "bad");
+    } finally {
+      setReading(false);
+    }
+  };
   const write = async () => {
     if (!template || !t) return;
     setWriting(true);
@@ -260,6 +277,14 @@ export function Create() {
           )}
           {ad && (
             <>
+              <div className="field"><span>Product page <span className="muted small">(optional)</span></span>
+                <span className="row" style={{ gap: 8 }}>
+                  <input className="input" type="url" inputMode="url" maxLength={2000} value={page} placeholder="https://your-shop.com/products/…" onChange={(e) => setPage(e.target.value)} style={{ flex: 1, minWidth: 0 }}
+                    aria-label="Product page" onKeyDown={(e) => { if (e.key === "Enter" && page.trim() && !reading) { e.preventDefault(); void readPage(); } }} />
+                  <button type="button" className="btn" disabled={!page.trim() || reading} onClick={readPage}>{reading ? <span className="spinner" aria-hidden="true" /> : <Link2 size={16} aria-hidden="true" />} Read the page</button>
+                </span>
+                <span className="hint">Paste the link of your product's page: its photos, name and description are filled in below. Use a product you sell, since you need the rights to its photos.</span>
+              </div>
               <PhotoField label="Photos of the product" photos={form.photos} max={PRODUCT_PHOTOS_MAX} onChange={(photos) => set({ photos })} alt={(n) => `The product, view ${n}`} pick="Choose a photo of the product"
                 hint={`1 to ${PRODUCT_PHOTOS_MAX} photos (JPG, PNG or WebP). The first one is the main view; add other sides and close-ups, on a plain background if you can. The ad shows the product as it is in them.`} />
               <label className="field"><span>Product name <span className="muted small">(optional)</span></span>

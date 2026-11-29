@@ -116,3 +116,10 @@ Cloudflare Workers AI, as scripts are sent to the text models. The model's think
 conversation.
 The privacy pages of both sites say so since 2026-11-27 (the data list, the Cloudflare row of the processors, which
 names the models' makers, and how long chats are kept).
+
+## A product read from its page
+
+For a product ad an owner can paste the link of a product's page (`server/product-import.ts`). Our servers open that
+page and its photos once; the shop sees a request from Cloudflare with the site's name in it, and nothing about the
+person. The photos kept become ordinary uploads of the owner's (marked with the shop's host name). The form says to
+use a product the owner sells: the rights to the photos are theirs to have.

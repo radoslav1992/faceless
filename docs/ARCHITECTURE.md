@@ -260,7 +260,16 @@ hard cut, with no character of the writer's, no background clip, presenter or li
 It costs the video by its length plus every shot as a high-quality clip (two credits per five seconds): 7 credits
 for a 15-second ad of three shots. The photos stay the owner's uploads: they are checked to be their pictures when
 the video is saved (`server/videos.ts`), handed to fal as capability links while the run works, and never shown in
-the video themselves. Everyone's ads are filmed with the site's one model (`siteAdModel` in `server/ad.ts`: `AD_MODEL`, else
+the video themselves. **A product from its page** (`server/product-import.ts`, `POST /api/media/product`): the owner pastes the link of
+the product's shop page, and its name, description, price and up to four photos are read from what the page publishes
+for search engines and link previews (the JSON-LD `Product`, then Open Graph tags, then the title); the photos are kept
+as the owner's uploads (at least 240 pixels, JPG, PNG or WebP) and fill the ad's form with the words. Only public
+https hosts are fetched (`checkedUrl`), on every redirect and for every photo, up to 3 MB of page and 12 MB a photo,
+20 pages an hour per person. A page drawn in the browser or one that refuses automatic visitors can't be read: the
+owner adds the photos. The assistant has it as `import_product`, and drafts an ad with `write_draft` (type `ad`,
+`product_photos`, `product_name`).
+
+Everyone's ads are filmed with the site's one model (`siteAdModel` in `server/ad.ts`: `AD_MODEL`, else
 MiniMax); an administrator chooses among all the site can run (HeyGen's only with its key). The draft is written with
 that model whatever was asked, a spec with another is refused (a video made earlier keeps its own), and the form shows
 the choice only where there is one (`adModels` of `/api/auth/me`). A series and the API do not make ads (they take no photos).

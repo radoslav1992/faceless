@@ -339,6 +339,47 @@ describe("the assistant", () => {
     expect(events.find((e) => e.event === "text").text).toBe("Whole.");
   });
 
+  it("reads a product from its page and drafts its ad with the photos, filmed with the site's model", async () => {
+    const { env, sqlite, user, script, asked, send, newChat } = await setup();
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 1200 >> 8, 1200 & 255, 1200 >> 8, 1200 & 255, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xff, 0xd9, ...new Uint8Array(300)]);
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (url === "https://northwind.shop/products/aqua") return new Response(`<script type="application/ld+json">{"@type":"Product","name":"Aqua Steel","description":"Cold for 24 hours.","image":["https://cdn.northwind.shop/a.jpg"],"offers":{"price":"29.90","priceCurrency":"EUR"}}</script>`, { headers: { "Content-Type": "text/html" } });
+      if (url === "https://cdn.northwind.shop/a.jpg") return new Response(jpeg.slice(), { headers: { "Content-Type": "image/jpeg" } });
+      throw new Error("unexpected " + url);
+    });
+    try {
+      const chat = await newChat();
+      script.push(
+        use(1, "import_product", { url: "https://northwind.shop/products/aqua" }),
+        (r: any) => {
+          const product = JSON.parse(results(r)[0].content);
+          return use(2, "write_draft", { type: "ad", prompt: "Aqua Steel, a steel bottle that keeps drinks cold for 24 hours.", seconds: 15, product_photos: product.product_photos, product_name: product.name });
+        },
+        say("Here is the ad."),
+      );
+      const events = await send(chat, "Make an ad for https://northwind.shop/products/aqua");
+      // The page's words reach the model; its photo is the owner's file now, and shows in the chat.
+      const product = JSON.parse(results(asked[1])[0].content);
+      expect(product).toMatchObject({ name: "Aqua Steel", description: "Cold for 24 hours.", price: "29.90 EUR" });
+      expect(product.product_photos).toHaveLength(1);
+      const cards = events.filter((e) => e.event === "card").map((e) => e.card);
+      expect(cards[0]).toMatchObject({ type: "media", items: [{ source: "file", id: product.product_photos[0], show: "image" }] });
+      // The ad is drafted with the photo, as an ad, with the site's model (an ordinary account has no choice of one).
+      expect(cards[1]).toMatchObject({ type: "draft", template: "ad" });
+      const spec = JSON.parse((sqlite.prepare("SELECT spec FROM agent_drafts").get() as any).spec);
+      expect(spec).toMatchObject({ kind: "ad", product: { assets: product.product_photos, name: "Aqua Steel", model: "minimax" } });
+      expect(asked[0].tools.map((t: any) => t.name)).toContain("import_product");
+      expect(asked[0].system).toContain("call import_product");
+      // An ad without photos is not drafted: the model is told what is missing.
+      script.push(use(4, "write_draft", { type: "ad", prompt: "A bottle", seconds: 15 }), say("I need photos."));
+      await send(chat, "Another one");
+      expect(results(asked.at(-1))[0]).toMatchObject({ is_error: true, content: "Add a photo of the product first." });
+      expect((await call(worker, env, "GET", "/api/media?type=image", undefined, user.cookie)).data.assets).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("says so when the model has no answer, and goes on from the next message", async () => {
     const { env, user, script, asked, admin, send, newChat } = await setup();
     admin();

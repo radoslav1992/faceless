@@ -9,6 +9,8 @@ import { hit } from "./security";
 import { allowance } from "./billing";
 import { callTool as apiTool, mcpTools } from "./api";
 import { draftVideo, type DraftRequest } from "./story";
+import { importProduct } from "./product-import";
+import { siteAdModel } from "./ad";
 import { canCreate, checkReferences, createVideo, newVideoCredits, requireVerified } from "./videos";
 import { libraryView, searchLibrary, type LibraryRow } from "./library";
 import { OFFERED } from "./sounds";
@@ -175,11 +177,18 @@ const ownTools: ToolDef[] = [
     }, ["items"]),
   },
   {
+    name: "import_product",
+    description: "Reads a product from its shop page, for a product ad: its name, description and price, and up to four of its photos, which become the owner's files and show in the chat. Use it when the owner gives a link to a product's page. Then draft the ad with write_draft (type 'ad', product_photos, product_name).",
+    input_schema: obj({ url: { type: "string", description: "The https link of the product's page." } }, ["url"]),
+  },
+  {
     name: "write_draft",
     description: "Writes a draft of a narrated video: its script, a picture described for every scene, the voice, the style and the music. Free. The draft appears in the chat as a card the owner can read and open in the editor; nothing is made until make_video. Takes up to two minutes.",
     input_schema: obj({
-      type: { type: "string", description: "The video type's id (list_video_types). Default: story." },
-      prompt: { type: "string", description: "The topic, idea or scenario, or a whole story to retell (up to 2,400 characters)." },
+      type: { type: "string", description: "The video type's id (list_video_types), or 'ad' for a product ad filmed from the product's photos. Default: story." },
+      prompt: { type: "string", description: "The topic, idea or scenario, or a whole story to retell (up to 2,400 characters). For an ad: what the product is and what the ad should say." },
+      product_photos: { type: "array", minItems: 1, maxItems: 4, items: { type: "string" }, description: "For type 'ad': ids of the product's photos (from import_product, or pictures from list_my_files), the main view first." },
+      product_name: { type: "string", description: "For type 'ad': what the product is called." },
       script: { type: "string", description: "For type 'script': the exact words to narrate." },
       title: { type: "string", description: "For type 'storytime': the title question." },
       seconds: { type: "integer", minimum: 15, maximum: 160, description: "Length of the narration in seconds (default: the type's own)." },
@@ -317,8 +326,13 @@ async function writeDraft(run: Run, input: any): Promise<ToolOutput> {
   if ((await hit(env, "story-draft-day", 86400, user.id)) > 200) throw new HTTPException(429, { message: "That's a lot of drafts for one day. Try again tomorrow." });
   const template = typeof input?.type === "string" && input.type ? input.type : "story";
   const recent = (await env.DB.prepare("SELECT title FROM videos WHERE user_id=? AND title<>'' ORDER BY created_at DESC LIMIT 20").bind(user.id).all<{ title: string }>()).results.map((r) => r.title);
+  // An ad is drafted with its product's photos (the owner's files), filmed with the site's model.
+  const product = template === "ad" && Array.isArray(input?.product_photos) && input.product_photos.length
+    ? { assets: input.product_photos.map(String), name: String(input?.product_name ?? "").slice(0, 80), model: siteAdModel(env) }
+    : undefined;
   const spec = await draftVideo(env, user.id, {
     template, prompt: input?.prompt, script: input?.script, title: input?.title, seconds: input?.seconds, language: input?.language, voiceId: input?.voice, style: input?.style,
+    ...(product && { product }),
   } as DraftRequest, recent, isAdmin(env, user));
   const id = uid(), t = now();
   await env.DB.prepare("INSERT INTO agent_drafts(id,chat_id,user_id,template,spec,created_at,updated_at) VALUES (?,?,?,?,?,?,?)").bind(id, chat.id, user.id, template, JSON.stringify(spec), t, t).run();
@@ -370,6 +384,11 @@ async function freeTool(run: Run, name: string, input: any): Promise<ToolOutput>
       const rows = (await env.DB.prepare(`SELECT id,name,mime,duration,bytes FROM media_assets WHERE user_id=? AND video_id IS NULL AND kind='upload' AND status='ready'${q.type ? " AND mime LIKE ?" : ""} ORDER BY created_at DESC LIMIT ?`)
         .bind(user.id, ...(q.type ? [`${q.type}/%`] : []), q.limit).all<{ id: string; name: string; mime: string; duration: number; bytes: number }>()).results;
       return { value: { files: rows.map((r) => ({ id: r.id, name: r.name, type: r.mime.split("/")[0], seconds: Math.round(r.duration || 0) || undefined, megabytes: Math.round(r.bytes / 1e5) / 10 })) } };
+    }
+    case "import_product": {
+      const p = await importProduct(env, user, String(input?.url || ""));
+      const shown = p.photos.length ? (await showMedia(run, { items: p.photos.map((id) => ({ source: "file", id })) })).cards : undefined;
+      return { value: { name: p.name, description: p.description, price: p.price || undefined, product_photos: p.photos, ...(!p.photos.length && { note: "No photo could be fetched from the page: ask the owner to upload the product's photos." }) }, cards: shown };
     }
     case "show_media": return showMedia(run, input);
     case "suggest_replies": {
@@ -471,6 +490,7 @@ function systemPrompt(skills: SkillRow[]) {
     `- Before the first draft of a video, know what it is about and how long it should be. A narrated video costs 1 credit for every started ${SECONDS_PER_CREDIT} seconds, so the length is the owner's choice: when they have not said it, ask before drafting. Ask once, in one short message: the length (offer a few, such as 15, 30, 45 or 60 seconds, with what each costs), and say that they can also name a voice and an art style or leave those to you. Call suggest_replies in that same message with the answers they are most likely to give. Never ask about what they already told you, and when they say you choose, choose and go on.`,
     "- Then draft: list_video_types when you need to choose a type, then write_draft, always with the length in `seconds`. A draft takes a minute or two to write, so say in a few words what you are about to write before you call it. The draft shows in the chat as a card the owner reads; change it with edit_draft when they ask; call make_video when they want it made.",
     "- After a draft, say in a sentence what it is and offer the next steps: changing it, hearing other voices, choosing music, or making it.",
+    "- A product ad is filmed from the product's own photos. When the owner gives a link to the product's page, call import_product: it reads the name, the description and the photos and shows the photos. Without a link, ask them to upload photos (list_my_files finds them). Ask how long it should be (15, 20 or 30 seconds), then write_draft with type 'ad', the photos' ids in product_photos, the name in product_name, and in prompt what the product is and what the ad should say, using only what the page or the owner says about it.",
     "- Tools that spend credits (make_video, make_clip, find_clips with credits) do not run at once: the app shows the owner what will be made and what it costs, and runs the tool when they confirm. So call the tool as soon as the owner wants the thing made, without asking for a yes in words first, and never say something is being made before the tool's result says so. If the owner declines, ask what to change.",
     "- Suggest media by showing it. Find it with search_library (music, sound effects, background clips, pictures), list_my_files (the owner's uploads) or list_voices, then call show_media with the best few and a short note on each: the owner sees the pictures and plays the clips, music and voices in the chat.",
     "- A video takes a few minutes to make. It shows in the chat and updates by itself, so do not call get_video again and again: check a video only when asked.",
