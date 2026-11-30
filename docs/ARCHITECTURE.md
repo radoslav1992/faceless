@@ -139,6 +139,15 @@ started 30 seconds), 1 credit per 5 new pictures, and new clips. A video never m
 refunded) costs what a new one does when it is made again, whatever its failed run made. Changes to the caption, hashtags or title need no new render; other free changes
 (subtitles, music, sound effects, transitions, timing) re-render for 0 credits.
 
+**A free redo** (`freeRedos`, `shared/formats.ts`). A picture or a clip is a draw, and one can come out wrong (a
+garbled face, an extra hand). In a made video, making a scene's picture or its clip again **without changing the
+scene** (the same description, source, art style and clip settings, at the same place) is free the first time, for
+up to three scenes of a video (`FREE_REDO_SCENES`: the site pays the provider for each). The
+video's spec remembers it (`redone`: the scene's fingerprint and what was given; the server's field, stripped from
+what a client sends), so the next redo of that scene is priced as any new picture or clip, and a changed description
+is a new scene. A redo given in a run that failed is still free in the next. Not for product ads (their pictures
+and shots are priced by the ad's film model) or the character sheet. The editor says so on the buttons and shows the free redos in the price.
+
 **Drama series** (`shared/drama.ts`). A series that tells one continuing story in
 episodes, as a setting of a story series (`drama` in its settings), not a page or a template of its own: schedule,
 channels, review and notices are the series'. Its settings add a **premise**, a number of **episodes** and a **cast**
@@ -706,6 +715,8 @@ handling daylight saving time. Plans limit how many series a person has; text to
   the episode (avoiding the series' 40 latest titles, picking a library track of its mood, sound effects when the
   series has them on and, for storytime, a background clip), builds the spec and creates the video with the idempotency key `episode:<series>:<slot>`. Autopilot
   episodes are approved when they are made; review-mode episodes wait. The series then moves on to the slot after.
+  A new series starts in review mode (`defaultSeriesSettings`): the owner sees an episode before it is posted, and
+  switches to autopilot when the episodes come out as they want. Stored series and the API keep their setting.
 - **Retries and blocked reasons.** A slot that cannot be made is skipped with a reason kept in `series.blocked`:
   `trial` (the free trial ended), `credits` (not enough credits), `storage` (the storage is full; checked before the
   episode is written), `busy` (20 runs active) or `failed` (the writer failed). A writer failure is retried by the cron
@@ -867,7 +878,7 @@ to the model, so a free account has 15 a day and a paid one 200.
 - **Tools**: those of the API and MCP server under the same names (`callTool` in `server/api.ts`: video types,
   videos, series, long videos, clips, the account), and the assistant's own: `list_voices`, `search_library`,
   `list_my_files`, `show_media`, `suggest_replies` (answers to tap under a question; it ends the turn), `write_draft`,
-  `get_draft`, `edit_draft`, `make_video`, `load_skill`. Its instructions have it ask for a video's length before the
+  `get_draft`, `edit_draft`, `make_video`, `list_channels`, `publish_video`, `list_posts`, `load_skill`. Its instructions have it ask for a video's length before the
   first draft (a second costs credits), once, with answers to tap. A draft is the
   writer's (`draftVideo`, with Create's limits), kept in `agent_drafts`; it opens in the editor
   (`/app/create?template=…&agentDraft=…`) and is made once, however often that is asked (`video_id`).
@@ -878,6 +889,12 @@ to the model, so a free account has 15 a day and a paid one 200.
   is not run. The turn stops, the chat shows the action with its cost, and `POST …/actions` with `confirm` runs it
   as the app's own screens would (the same checks and limits) and lets the model go on; `decline`, or saying
   something else instead, answers the call as not done. A call that can't be priced is never run.
+- **Posting** (`publish_video`) waits for the owner in the same way, though it costs nothing: a post can't be taken
+  back. The call is checked as the Publish screen checks it (`planPublish` in `server/publishing.ts`: the video is
+  ready, the channels are the owner's and work, YouTube's made-for-kids answer is there, the time is allowed) and
+  the chat shows the channels and the time; confirmed, `publishVideo` schedules it. The times the owner names are
+  read in their time zone: the browser sends it with every message (`zone`), and the model is told the owner's
+  local time. Channels are connected on the Channels page only (`list_channels` reads them).
 - **Skills** (`agent_skills`): a name, a line saying when it fits, and instructions. The site's (no owner,
   administrators write them) and each person's own, up to 20. The model's instructions list the names and the lines;
   a skill's text reaches it only through `load_skill`.

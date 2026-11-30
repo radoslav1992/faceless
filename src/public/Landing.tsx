@@ -2,7 +2,7 @@ import { t as say } from "../../shared/i18n";
 import { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { homeFaq } from "../../shared/faq";
-import { ArrowRight, CalendarClock, Captions, Check, Compass, Download, Image as ImageIcon, Mic, PenLine, Plus, Send, Volume2, VolumeX, Wand2, X } from "lucide-react";
+import { ArrowRight, Brush, CalendarClock, Captions, Check, Coins, Compass, Download, Image as ImageIcon, MessagesSquare, Mic, PenLine, Plus, RefreshCw, Scissors, Send, ShieldCheck, Volume2, VolumeX, Wand2, X } from "lucide-react";
 import { useAuth } from "../lib";
 import { SamplePhone, reel } from "./Phone";
 import { PlanCards } from "./Pricing";
@@ -178,6 +178,17 @@ function AppMock() {
   );
 }
 
+// What people say goes wrong with faceless video makers (paying for the AI's mistakes, stock footage that doesn't
+// fit, no way to change one scene, prices nobody can read, videos posted unseen), and what this one does instead.
+// Every line is something the product does: change it here when the product changes.
+const promises: [typeof Mic, string, string][] = [
+  [Brush, "No stock footage", "Every sentence gets a picture drawn for it, in one style from start to finish. No recycled clips your viewers have seen a hundred times."],
+  [Scissors, "Fix one scene, not the whole video", "Change a single scene's words or picture and only that scene is made again. The rest of your video stays as it is."],
+  [RefreshCw, "The AI's mistakes are on us", "A hand with six fingers? Make that scene again: a scene's first redo is free, for up to three scenes of a video. A video that fails gives its credits back by itself."],
+  [Coins, "The price before you pay", "Drafts are free, and you see what a video costs before anything is made. Credits you don't use roll over to the next month."],
+  [ShieldCheck, "You approve what goes out", "A new series waits for your OK before each episode posts, and uploads are marked as AI-made where the networks ask for it."],
+  [MessagesSquare, "Or just say what you want", "Tell the assistant your idea. It drafts the video, lets you hear voices and music in the chat, and asks before it spends a credit."],
+];
 const included: [typeof Mic, string, string][] = [
   [PenLine, "A script that hooks", "Written for your niche, with a first line made to stop the scroll and an ending worth staying for."],
   [Mic, "Natural AI voices", "Narrators that sound human, or your own recording, timed word by word."],
@@ -277,6 +288,25 @@ export function Landing() {
               <div className="compare-top"><h3>{PRODUCT.name}</h3><Check size={20} aria-label="Fast" /></div>
               <p>Original faceless videos written and made on autopilot for TikTok, YouTube and Instagram, with your review whenever you want it. They post straight to YouTube Shorts; TikTok and Instagram are coming soon.</p>
             </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="pub-section">
+        <div className="pub-wrap">
+          <div className="pub-section-head center">
+            <span className="kicker">What you can count on</span>
+            <h2 className="title">Built around what AI video tools <span className="glow-text">get wrong</span></h2>
+            <p className="sub">The complaints people have about faceless video makers, and what we do instead.</p>
+          </div>
+          <div className="feature-list promises">
+            {promises.map(([Icon, title, text]) => (
+              <div key={title} className="feature">
+                <span className="pub-icon"><Icon size={20} aria-hidden="true" /></span>
+                <h3>{title}</h3>
+                <p>{text}</p>
+              </div>
+            ))}
           </div>
         </div>
       </section>

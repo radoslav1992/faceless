@@ -41,7 +41,7 @@ export type Card =
   /** Answers the owner can tap instead of typing (a length, a voice, a style). */
   | { type: "replies"; options: string[] };
 
-/** Something that spends credits, waiting for the owner's word. */
+/** Something that spends credits or posts a video, waiting for the owner's word. */
 export type PendingAction = {
   /** The tool call it answers. */
   id: string;
@@ -50,6 +50,8 @@ export type PendingAction = {
   summary: string;
   /** What it costs. */
   credits: number;
+  /** A post: the channels it goes to, when (null: now) and whether privately. */
+  publish?: { channels: string[]; at: number | null; private: boolean };
   status: "pending" | "confirmed" | "declined";
 };
 /** One step of the agent's work, as the chat shows it. */

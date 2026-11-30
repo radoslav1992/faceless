@@ -15,7 +15,7 @@ import { AD_CLIP_QUALITY, adCredits, adSpec, ONE_SHOT_SOUND, oneShotModels, oneS
 import { PEOPLE_PHOTOS_OPEN, PEOPLE_RULE } from "../shared/people";
 import { lipSyncSpec, shotSeconds, shotsSpec, takeKey, takeOf, voiceSampleText } from "../shared/drama";
 import { SCRIBE_URL } from "../server/speech";
-import { filmClock, estimatedSeconds, narrationCurrent, pendingMedia, pictureSheets, referencedAssets, specCredits, specSchema, storySpec, type StorySpec } from "../shared/formats";
+import { filmClock, estimatedSeconds, narrationCurrent, pendingMedia, pictureSheets, referencedAssets, redoKey, specCredits, specSchema, storySpec, FREE_REDO_SCENES, type StorySpec } from "../shared/formats";
 import {
   AUTO_TRANSITIONS, characterSheetKey, clipFor, estimatedTimings, mergeScenes, moveEdge, narrationKey, placeOf, splitScene, toggleKey, resolveTransition, scenePrompt, scenesFromCounts, splitScenes, storyScript, storySegments,
   storyStyleIds, storyStyles, storyTiming, textWords, timedScript, transitionInfo, transitionKinds, voicedScript, FPS, STORY_MAX_SCENES,
@@ -995,6 +995,62 @@ describe("narrated videos in the content run", () => {
     expect(plain.segments.every((s) => !s.audio)).toBe(true);
   });
 
+  it("makes a scene's picture or clip again for free the first time, and charges for the next", async () => {
+    const { env, user, spec, used, run } = await setup();
+    providers();
+    const created = await call(worker, env, "POST", "/api/videos", { spec, idempotencyKey: crypto.randomUUID() }, user.cookie);
+    expect(created.status).toBe(201);
+    await run();
+    const read = async () => (await call(worker, env, "GET", `/api/videos/${created.data.id}`, undefined, user.cookie)).data.video;
+    const edit = async (change: (s: StorySpec) => void) => {
+      const next = structuredClone((await read()).spec) as StorySpec;
+      change(next);
+      const r = await call(worker, env, "PUT", `/api/videos/${created.data.id}`, { spec: next, idempotencyKey: crypto.randomUUID() }, user.cookie);
+      expect(r.status).toBe(200);
+      await run();
+      return r.data.credits as number;
+    };
+    const first = await read();
+    expect(first.renderStatus).toBe("ready");
+    expect(first.spec.redone).toBeUndefined();
+    const spent = used();
+    // The AI got a picture wrong: the same scene, asked for again, costs nothing the first time, and is made.
+    const picture = first.spec.scenes[0].imageId;
+    expect(specCredits({ ...first.spec, scenes: first.spec.scenes.map((x: any, n: number) => (n === 0 ? { ...x, imageId: undefined } : x)) }, false, undefined, first.spec)).toBe(0);
+    expect(await edit((x) => { x.scenes[0].imageId = undefined; })).toBe(0);
+    const again = await read();
+    expect(again.renderStatus).toBe("ready");
+    expect(again.spec.scenes[0].imageId).toBeTruthy();
+    expect(again.spec.scenes[0].imageId).not.toBe(picture);
+    expect(Object.values(again.spec.redone)).toEqual([["image"]]);
+    expect(used()).toBe(spent);
+    // The second redo of that scene is paid as any new picture is; another scene still has its own free one.
+    expect(await edit((x) => { x.scenes[0].imageId = undefined; })).toBe(pictureCredits(1));
+    expect(await edit((x) => { x.scenes[2].imageId = undefined; })).toBe(0);
+    expect(used()).toBe(spent + pictureCredits(1));
+    // A clip's new take and its picture, redone together, are the scene's one free redo; the next take is paid.
+    const clip = CLIP_CREDITS.regular;
+    expect(await edit((x) => { x.scenes[1].imageId = undefined; x.scenes[1].clipId = undefined; })).toBe(0);
+    expect(Object.values((await read()).spec.redone)).toContainEqual(["image", "clip"]);
+    expect(await edit((x) => { x.scenes[1].clipId = undefined; })).toBe(clip);
+    // Three scenes of a video have a free redo: the fourth scene's is paid.
+    expect(Object.keys((await read()).spec.redone)).toHaveLength(FREE_REDO_SCENES);
+    expect(await edit((x) => { x.scenes[4].imageId = undefined; })).toBe(pictureCredits(1));
+    expect(Object.keys((await read()).spec.redone)).toHaveLength(FREE_REDO_SCENES);
+    // Another description is another picture, not a redo; so is another art style for the whole video.
+    expect(await edit((x) => { x.scenes[4].description = "A wide shot of a quiet harbour at dawn, fishing boats at anchor"; x.scenes[4].imageId = undefined; })).toBe(pictureCredits(1));
+    const restyled = structuredClone((await read()).spec) as StorySpec;
+    restyled.style = "festive";
+    for (const x of restyled.scenes) if (x.source === "image") x.imageId = undefined;
+    expect(specCredits(restyled, false, undefined, (await read()).spec)).toBe(pictureCredits(3));
+    // The browser can't give itself redos: what it sends of `redone` is not kept.
+    const forged = structuredClone((await read()).spec) as any;
+    forged.redone = {};
+    forged.title = "Renamed";
+    await call(worker, env, "PUT", `/api/videos/${created.data.id}`, { spec: forged, idempotencyKey: crypto.randomUUID() }, user.cookie);
+    expect(Object.keys((await read()).spec.redone)).toHaveLength(3);
+  });
+
   it("makes a product ad: shots drawn and filmed with the product's photos, their sound under the voice, no film look", async () => {
     const { env, user, own, run } = await setup();
     const product = { assets: [own], name: "Aqua Steel", model: "minimax" as const };
@@ -1539,8 +1595,10 @@ describe("narrated videos in the content run", () => {
     expect(pendingMedia(retake).map((m) => [m.kind, m.path[1]])).toEqual([["clip", 2]]);
     const charged = used();
     const saved = await call(worker, env, "PUT", `/api/videos/${video.id}`, { spec: retake, idempotencyKey: crypto.randomUUID() }, user.cookie);
-    expect(saved).toMatchObject({ status: 200, data: { rendering: true, credits: CLIP_CREDITS.high } });
-    expect(used() - charged).toBe(CLIP_CREDITS.high);
+    // The shot's first new take is free (a take is a draw); the second costs the shot.
+    expect(saved).toMatchObject({ status: 200, data: { rendering: true, credits: 0 } });
+    expect(used() - charged).toBe(0);
+    expect(specCredits(retake, false, undefined, { ...video.spec, redone: { [redoKey(video.spec.scenes[2].description)]: ["clip"] } })).toBe(CLIP_CREDITS.high);
     await run();
     const again = (await call(worker, env, "GET", `/api/videos/${video.id}`, undefined, user.cookie)).data.video;
     expect(again.renderStatus).toBe("ready");
@@ -1640,7 +1698,7 @@ describe("narrated videos in the content run", () => {
     const retake = { ...video.spec, scenes: video.spec.scenes.map((s: any, i: number) => (i === 0 ? { ...s, clipId: undefined } : s)) };
     expect(pendingMedia(retake).map((m) => [m.kind, m.path[1], !!m.cutaway])).toEqual([["clip", 0, true]]);
     const saved = await call(worker, env, "PUT", `/api/videos/${video.id}`, { spec: retake, idempotencyKey: crypto.randomUUID() }, user.cookie);
-    expect(saved).toMatchObject({ status: 200, data: { rendering: true, credits: CLIP_CREDITS.high } });
+    expect(saved).toMatchObject({ status: 200, data: { rendering: true, credits: 0 } });
     await run();
     expect(calls.filter((c) => c.method === "POST" && c.url === "https://queue.fal.run/minimax/h3-max/reference-to-video")).toHaveLength(5);
     expect(calls.filter((c) => c.url.includes("/v1/text-to-speech/"))).toHaveLength(5);
@@ -1745,7 +1803,7 @@ describe("narrated videos in the content run", () => {
     const redo = { ...video.spec, scenes: video.spec.scenes.map((s: any, i: number) => (i === 0 ? { ...s, place: "the cave" } : i === 4 ? { ...s, imageId: undefined } : s)) };
     const before = calls.length;
     const edited = await call(worker, env, "PUT", `/api/videos/${video.id}`, { spec: redo, idempotencyKey: crypto.randomUUID() }, user.cookie);
-    expect(edited.data).toMatchObject({ rendering: true, credits: pictureCredits(1) });
+    expect(edited.data).toMatchObject({ rendering: true, credits: 0 });
     await run();
     const again = calls.slice(before).filter((c) => c.method === "POST" && c.url.startsWith("https://queue.fal.run/"));
     expect(again.map((c) => c.body.image_urls.length)).toEqual([2]);

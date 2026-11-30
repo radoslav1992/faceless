@@ -218,6 +218,9 @@ export function SeriesSettingsForm({ template, settings, onChange, part = "all" 
         {usable.length > 0 && <div className="row between"><span className="small">Post privately (only you see them; TikTok and YouTube)</span><Switch checked={settings.private} onChange={(v) => set({ private: v })} label="Post privately" /></div>}
         {postsToYouTube(usable, settings) && <MadeForKids episodes value={settings.madeForKids} onChange={(madeForKids) => set({ madeForKids })} />}
         <div className="row between"><span className="small">Review each episode before it posts</span><Switch checked={settings.review} onChange={(v) => set({ review: v })} label="Review first" /></div>
+        <p className="hint" style={{ marginTop: -6 }}>{settings.review
+          ? "Each episode waits for you: approve it and it posts at its time. YouTube and TikTok act against channels that post automated videos nobody looked at, so this is the safer way to start."
+          : "Episodes post by themselves, unseen. YouTube and TikTok act against channels of automated, repetitive videos: look at the first ones before you leave it on autopilot."}</p>
         <div className="row between"><span className="small">E-mail me when an episode is ready</span><Switch checked={settings.notify} onChange={(v) => set({ notify: v })} label="E-mail notices" /></div>
       </Section>
       <Section title="When it posts" hint={`${perMonth} videos a month · ${creditsLabel(perMonth * episodeCredits(settings))} a month at ${creditsLabel(episodeCredits(settings))} each.`}>

@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import worker from "../server/index";
 import { agentTools, DEFAULT_AGENT_MODEL, resetAgentStream } from "../server/agent";
 import { AGENT_DAILY_FREE, AGENT_OPEN } from "../shared/agent";
+import { seal } from "../server/crypto";
+import { defaultSeriesSettings } from "../shared/series";
 import { call, signedIn, subscribe, testEnv } from "./helpers";
 
 // The assistant (server/agent.ts): a scripted model stands in for Claude. Each answer is what the model would send
@@ -71,8 +73,8 @@ async function setup(overrides: Record<string, unknown> = {}) {
   const admin = () => sqlite.prepare("UPDATE users SET email='admin@example.com' WHERE id=?").run(user.id);
   /** A turn's events (server-sent: one JSON object per `data:` line). */
   const events = (r: { data: any }) => String(r.data).split("\n").filter((l) => l.startsWith("data:")).map((l) => JSON.parse(l.slice(5)));
-  const send = async (chat: string, text: string, cookie = user.cookie) => events(await call(worker, env, "POST", `/api/agent/chats/${chat}/messages`, { text }, cookie));
-  const decide = async (chat: string, id: string, decision: "confirm" | "decline") => events(await call(worker, env, "POST", `/api/agent/chats/${chat}/actions`, { id, decision }, user.cookie));
+  const send = async (chat: string, text: string, cookie = user.cookie, zone?: string) => events(await call(worker, env, "POST", `/api/agent/chats/${chat}/messages`, { text, ...(zone && { zone }) }, cookie));
+  const decide = async (chat: string, id: string, decision: "confirm" | "decline", zone?: string) => events(await call(worker, env, "POST", `/api/agent/chats/${chat}/actions`, { id, decision, ...(zone && { zone }) }, user.cookie));
   const newChat = async () => (await call(worker, env, "POST", "/api/agent/chats", {}, user.cookie)).data.id as string;
   return { env, sqlite, user, script, asked, admin, send, decide, newChat };
 }
@@ -191,7 +193,7 @@ describe("the assistant", () => {
     expect(done(await send(chat, "A video about an octopus")).waiting).toBe(true);
     script.push(say("No problem. What should I change?"));
     const declined = await decide(chat, "call-2", "decline");
-    expect(results(asked.at(-1))[0]).toMatchObject({ tool_use_id: "call-2", is_error: true, content: "The owner declined this. Nothing was made or spent." });
+    expect(results(asked.at(-1))[0]).toMatchObject({ tool_use_id: "call-2", is_error: true, content: "The owner declined this. Nothing was made, spent or posted." });
     expect(done(declined).waiting).toBe(false);
     expect(done(declined).items.at(-2).actions[0].status).toBe("declined");
     // There is nothing to confirm twice.
@@ -204,7 +206,7 @@ describe("the assistant", () => {
     const instead = await send(chat, "Wait, make it shorter first");
     const last = asked.at(-1).messages.at(-1);
     expect(last.content).toEqual([
-      { type: "tool_result", tool_use_id: "call-3", content: "The owner did not confirm this. Nothing was made or spent.", is_error: true },
+      { type: "tool_result", tool_use_id: "call-3", content: "The owner did not confirm this. Nothing was made, spent or posted.", is_error: true },
       { type: "text", text: "Wait, make it shorter first" },
     ]);
     expect(done(instead).waiting).toBe(false);
@@ -378,6 +380,93 @@ describe("the assistant", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("posts a made video to the owner's channels only when they confirm where and when", async () => {
+    const { env, sqlite, user, script, asked, send, decide, newChat } = await setup();
+    const t = Math.floor(Date.now() / 1000);
+    // A made video, and two connected channels (and someone else's, which is never the owner's to post to).
+    const video = crypto.randomUUID(), file = crypto.randomUUID();
+    sqlite.prepare("INSERT INTO videos(id,user_id,spec,hook,caption,title,status,render_status,duration,created_at,updated_at) VALUES (?,?,?,?,?,?,'approved','ready',30,?,?)")
+      .run(video, user.id, JSON.stringify({ narration: { kind: "upload", assetId: crypto.randomUUID() }, scenes: [{ text: "Meet the new blender.", source: "library", libraryId: crypto.randomUUID() }], caption: "Meet the new blender." }), "Meet the new blender.", "Meet the new blender.", "The quiet blender", t, t);
+    sqlite.prepare("INSERT INTO media_assets(id,user_id,video_id,kind,name,object_key,mime,bytes,duration,meta,created_at,updated_at) VALUES (?,?,?,'render','Video',?,'video/mp4',4096,30,'{}',?,?)").run(file, user.id, video, `media/${user.id}/${video}/${file}.mp4`, t, t);
+    sqlite.prepare("UPDATE videos SET video_asset=? WHERE id=?").run(file, video);
+    const other = signedIn(sqlite, "other@example.com");
+    const account = async (platform: string, owner = user.id, status = "active") => {
+      const id = crypto.randomUUID();
+      sqlite.prepare("INSERT INTO social_accounts(id,user_id,platform,external_id,name,handle,credentials,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)")
+        .run(id, owner, platform, `${platform}-${id.slice(0, 8)}`, `${platform} account`, "brandco", await seal(env, { accessToken: "a", refreshToken: "r", expiresAt: t + 86400 }), status, t, t);
+      return id;
+    };
+    const tiktok = await account("tiktok"), youtube = await account("youtube"), theirs = await account("tiktok", other.id);
+    const posts = () => sqlite.prepare("SELECT platform,scheduled_at,private,made_for_kids,status FROM publications ORDER BY platform").all() as any[];
+    // A time three days on, as the owner says it: their clock, in Sofia.
+    const then = (Math.floor(t / 60) + 3 * 24 * 60) * 60;
+    const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Sofia", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(then * 1000)).map((p) => [p.type, p.value]));
+    const local = `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
+    const chat = await newChat();
+    script.push(
+      use(1, "list_channels", {}),
+      // YouTube asks whether it is made for kids: without the owner's answer nothing is offered.
+      use(2, "publish_video", { video, channels: [tiktok, youtube], at: local }),
+      // Someone else's channel is not there.
+      use(3, "publish_video", { video, channels: [theirs], at: local }),
+      use(4, "publish_video", { video, channels: [tiktok, youtube], at: local, made_for_kids: false }, "Here is where it will go."),
+    );
+    const first = await send(chat, "Post the blender video on TikTok and YouTube on Thursday evening", user.cookie, "Europe/Sofia");
+    // The model is told the owner's time and time zone, and how posting works.
+    expect(asked[0].system).toContain("time zone Europe/Sofia");
+    expect(asked[0].system).toContain("publish_video");
+    expect(asked[0].tools.map((x: any) => x.name)).toEqual(expect.arrayContaining(["list_channels", "publish_video", "list_posts"]));
+    expect(JSON.parse(results(asked[1])[0].content).channels).toEqual([
+      { id: tiktok, network: "TikTok", name: "tiktok account (@brandco)", works: true },
+      { id: youtube, network: "YouTube", name: "youtube account (@brandco)", works: true },
+    ]);
+    expect(results(asked[2])[0]).toMatchObject({ is_error: true, content: expect.stringContaining("made for kids") });
+    expect(results(asked[3])[0]).toMatchObject({ is_error: true, content: "Social account not found." });
+    // The post waits: the chat shows the channels and the time (the owner's 'local' time, read in their zone), and nothing is scheduled.
+    const action = first.find((e) => e.event === "action").action;
+    expect(action).toEqual({ id: "call-4", tool: "publish_video", summary: "The quiet blender", credits: 0, status: "pending", publish: { channels: ["TikTok · tiktok account (@brandco)", "YouTube · youtube account (@brandco)"], at: then, private: false } });
+    expect(done(first).waiting).toBe(true);
+    expect(posts()).toEqual([]);
+    // Declined: nothing is posted.
+    script.push(say("Okay, I won't post it."));
+    await decide(chat, "call-4", "decline", "Europe/Sofia");
+    expect(results(asked.at(-1))[0]).toMatchObject({ tool_use_id: "call-4", is_error: true });
+    expect(posts()).toEqual([]);
+    // Asked again, privately on TikTok and now: confirmed, it is scheduled as the Publish screen schedules it.
+    script.push(use(6, "publish_video", { video, channels: [tiktok], private: true }));
+    const second = await send(chat, "Then post it privately on TikTok now", user.cookie, "Europe/Sofia");
+    expect(second.find((e) => e.event === "action").action).toMatchObject({ credits: 0, publish: { channels: ["TikTok · tiktok account (@brandco)"], at: null, private: true } });
+    expect(posts()).toEqual([]);
+    script.push(use(7, "list_posts", { video }), say("It is on its way."));
+    const confirmed = await decide(chat, "call-6", "confirm", "Europe/Sofia");
+    expect(posts()).toMatchObject([{ platform: "tiktok", private: 1, status: "scheduled" }]);
+    expect(posts()[0].scheduled_at).toBeGreaterThan(t);
+    expect(posts()[0].scheduled_at).toBeLessThan(t + 600);
+    expect(JSON.parse(results(asked.at(-2))[0].content)).toMatchObject({ posts: [{ network: "TikTok", channel: "tiktok account", status: "scheduled" }] });
+    expect(JSON.parse(results(asked.at(-1))[0].content).posts).toMatchObject([{ network: "TikTok", status: "scheduled", private: true }]);
+    expect(done(confirmed).items.at(-3)).toMatchObject({ actions: [{ status: "confirmed", publish: { private: true } }], steps: [{ tool: "publish_video", ok: true }] });
+    // A time in the owner's zone, confirmed: the two posts are scheduled for it, with YouTube's answer.
+    script.push(use(9, "publish_video", { video, channels: [youtube], at: local, made_for_kids: false }));
+    await send(chat, "And on YouTube on Thursday evening", user.cookie, "Europe/Sofia");
+    script.push(say("Scheduled."));
+    await decide(chat, "call-9", "confirm", "Europe/Sofia");
+    expect(posts().find((p) => p.platform === "youtube")).toMatchObject({ scheduled_at: then, made_for_kids: 0, status: "scheduled" });
+    // A video still being made is not posted, and a time that can't be read is said so.
+    sqlite.prepare("UPDATE videos SET render_status='running' WHERE id=?").run(video);
+    script.push(use(11, "publish_video", { video, channels: [tiktok] }), use(12, "publish_video", { video, channels: [tiktok], at: "tomorrow at six" }), say("It isn't ready yet."));
+    const early = await send(chat, "Post it again");
+    expect(early.find((e) => e.event === "action")).toBeUndefined();
+    expect(results(asked.at(-2))[0]).toMatchObject({ is_error: true, content: "This video is still being made. Post it when it's ready." });
+    expect(results(asked.at(-1))[0]).toMatchObject({ is_error: true, content: expect.stringContaining("YYYY-MM-DDTHH:MM") });
+    // Without the browser's time zone the times are UTC.
+    expect(asked.at(-1).system).toContain("time zone UTC");
+    expect(posts()).toHaveLength(2);
+  });
+
+  it("starts a new series with review before posting on", () => {
+    expect(defaultSeriesSettings().review).toBe(true);
   });
 
   it("says so when the model has no answer, and goes on from the next message", async () => {

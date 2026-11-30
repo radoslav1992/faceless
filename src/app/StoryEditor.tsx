@@ -13,7 +13,7 @@ import { SceneSound, SoundSection, useSoundLibrary } from "./sound-ui";
 import {
   clockText, mergeScenes, moveEdge, sceneIndex, segmentsOf, splitScene, toggleKey, useStoryClock, useStoryPlayer, type UploadTiming,
 } from "./story-model";
-import { pendingClipCredits, filmClock, isFilm, narrationCurrent, pendingMedia, presenterCurrent, presenterNeeded, showsPresenter, specCredits, spokenSeconds, type StorySpec } from "../../shared/formats";
+import { pendingClipCredits, filmClock, isFilm, narrationCurrent, pendingMedia, presenterCurrent, presenterNeeded, showsPresenter, specCredits, spokenSeconds, type StorySpec, freeRedos, redoKey, FREE_REDO_SCENES } from "../../shared/formats";
 import { oneShotOf } from "../../shared/ad";
 import { shotSeconds, takeKey } from "../../shared/drama";
 import { presenterLayoutInfo, presenterQualityInfo } from "../../shared/presenter";
@@ -79,8 +79,10 @@ function useStoryMedia(spec: StorySpec) {
   return { known, remember, picture };
 }
 
-export function StoryEditor({ spec, onChange, initial, upload, renderedSeconds, creditsLeft, music, onMusic, backdrop, onBackdrop }: {
+export function StoryEditor({ spec, onChange, initial, before, upload, renderedSeconds, creditsLeft, music, onMusic, backdrop, onBackdrop }: {
   spec: StorySpec; onChange: (spec: StorySpec) => void;
+  /** The made video as it is stored: an edit is priced against it, and a scene's first redo is free, for a few scenes (freeRedos). */
+  before?: StorySpec;
   /** A new video (priced by its length) rather than an edit of a made one (priced by what it makes again). */
   initial: boolean;
   /** The words of an owner's recording. */
@@ -161,7 +163,7 @@ export function StoryEditor({ spec, onChange, initial, upload, renderedSeconds, 
             : clock.source === "recording" && !clock.said.length ? "No word timings yet: scenes are spread over the recording and no subtitles are shown." : "The preview plays the voice with the scenes, transitions and subtitles in sync; the music and sound effects play in the made video."}</p>
         </div>
         <SceneInspector spec={spec} index={selected} scene={scene} seconds={timed[selected] ? timed[selected].end - timed[selected].start : 0}
-          known={media.known} onChange={setScene} pick={setPicker} initial={initial} allClips={allClips} presenter={avatar?.name ?? "The presenter"}
+          known={media.known} onChange={setScene} pick={setPicker} initial={initial} before={before} allClips={allClips} presenter={avatar?.name ?? "The presenter"}
           sounds={sounds} onSpec={onChange}
           onSplit={(at) => setScenes(splitScene(spec.scenes, selected, at))}
           onMerge={() => setScenes(mergeScenes(spec.scenes, selected))}
@@ -226,7 +228,7 @@ export function StoryEditor({ spec, onChange, initial, upload, renderedSeconds, 
         </EditorSection>
       )}
       <SoundSection spec={spec} onChange={onChange} library={sounds} />
-      <StoryPlan spec={spec} creditsLeft={creditsLeft} music={music} initial={initial} recordingSeconds={spec.narration.kind === "upload" ? clock.duration : undefined} />
+      <StoryPlan spec={spec} creditsLeft={creditsLeft} music={music} initial={initial} before={before} recordingSeconds={spec.narration.kind === "upload" ? clock.duration : undefined} />
       {picker === "library" && <LibraryPicker kind="scene" onClose={() => setPicker(null)}
         onPick={(i) => { media.remember(i.id, libraryKnown(i)); setScene({ source: "library", libraryId: i.id, assetId: undefined }); setPicker(null); }} />}
       {(picker === "image" || picker === "video") && <MediaPicker type={picker} allowUpload onClose={() => setPicker(null)}
@@ -236,8 +238,8 @@ export function StoryEditor({ spec, onChange, initial, upload, renderedSeconds, 
 }
 
 /** The selected scene: its words (key words, split), its picture (source, description, price), its way in and its sound. */
-function SceneInspector({ spec, index, scene, seconds, known, onChange, pick, onSplit, onMerge, onDelete, initial, allClips, presenter, sounds, onSpec }: {
-  spec: StorySpec; index: number; scene: StoryScene; seconds: number; known: Record<string, Known>; initial: boolean;
+function SceneInspector({ spec, index, scene, seconds, known, onChange, pick, onSplit, onMerge, onDelete, initial, before, allClips, presenter, sounds, onSpec }: {
+  spec: StorySpec; index: number; scene: StoryScene; seconds: number; known: Record<string, Known>; initial: boolean; before?: StorySpec;
   /** The library's sound effects; `onSpec` changes the whole video (adding a sound switches sound effects on). */
   sounds: Map<string, LibraryItem>; onSpec: (spec: StorySpec) => void;
   /** The presenter's name (shown on its scenes). */
@@ -258,6 +260,10 @@ function SceneInspector({ spec, index, scene, seconds, known, onChange, pick, on
   // The other scenes become clips of the quality this one has (regular when it is still a picture).
   const quality: ClipQuality = scene.source === "clip" ? scene.clipQuality : "regular";
   const made = (scene.source === "image" && scene.imageId) || (scene.source === "clip" && scene.clipId);
+  // The scene's first redo is free (shared/formats.ts freeRedos): the same scene, asked for again as it was.
+  const was = before?.scenes[index];
+  const freeRedo = !initial && !!before && !!was && !spec.product && Object.keys(before.redone ?? {}).length < FREE_REDO_SCENES && before.style === spec.style && was.description === scene.description && was.source === scene.source
+    && was.clipSeconds === scene.clipSeconds && was.clipQuality === scene.clipQuality && !before.redone?.[redoKey(scene.description)];
   // A film's shot (shared/drama.ts): an acted clip that says the scene's words; other words need a new take.
   const shot = !!scene.acted, narrator = spec.narration.kind === "voice" ? spec.narration.voiceId : "";
   const taken = shot && !!scene.clipId && scene.take?.key === takeKey(scene, narrator);
@@ -389,11 +395,12 @@ function SceneInspector({ spec, index, scene, seconds, known, onChange, pick, on
               <div className="row wrap" style={{ gap: 6 }}>
                 {/* The same picture, played again: another take of the clip (a film's shot says its line anew). */}
                 {scene.source === "clip" && scene.clipId && (
-                  <button type="button" className="btn sm" onClick={() => onChange({ clipId: undefined, take: undefined })}><Clapperboard size={14} aria-hidden="true" /> New take · {creditsLabel(takePrice)}</button>
+                  <button type="button" className="btn sm" onClick={() => onChange({ clipId: undefined, take: undefined })}><Clapperboard size={14} aria-hidden="true" /> New take · {freeRedo ? "free the first time" : creditsLabel(takePrice)}</button>
                 )}
                 <button type="button" className="btn sm" onClick={() => onChange({ imageId: undefined, clipId: undefined, take: undefined })}>
-                  <RefreshCw size={14} aria-hidden="true" /> New picture{scene.source === "clip" ? " and take" : ""} · 1 credit per {PICTURES_PER_CREDIT}{scene.source === "clip" ? ` + ${creditsLabel(takePrice)}` : ""}
+                  <RefreshCw size={14} aria-hidden="true" /> New picture{scene.source === "clip" ? " and take" : ""} · {freeRedo ? "free the first time" : <>1 credit per {PICTURES_PER_CREDIT}{scene.source === "clip" ? ` + ${creditsLabel(takePrice)}` : ""}</>}
                 </button>
+                {freeRedo && <span className="hint" style={{ flexBasis: "100%" }}>If the AI got this scene wrong, make it again: a scene's first redo is free, for up to three scenes of a video. Changing its description makes a new picture at the usual price.</span>}
               </div>
             )
             : <p className="muted small">{scene.source === "clip" && scene.imageId ? `A new ${shot ? "take" : "clip"} is made from this picture when you save (${creditsLabel(takePrice)}).` : `Made when you make the video, in the ${storyStyles[spec.style].name.toLowerCase()} style${spec.subject ? ", with your main character" : ""}.`}</p>}
@@ -426,25 +433,28 @@ function SceneInspector({ spec, index, scene, seconds, known, onChange, pick, on
 }
 
 /** What making the video costs, line by line, from the same rules the server charges by (shared/formats.ts). */
-export function storyPrice(spec: StorySpec, initial: boolean, recordingSeconds?: number) {
+export function storyPrice(spec: StorySpec, initial: boolean, recordingSeconds?: number, before?: StorySpec) {
   const script = storyScript(spec.scenes);
-  const pending = pendingMedia(spec);
+  // What an edit makes again, less each scene's free redo (told by where it is: pendingMedia lists anew each time).
+  const all = pendingMedia(spec);
+  const free = new Set(initial ? [] : [...freeRedos(spec, before).media].map((m) => `${m.kind}:${m.path.join(".")}`));
+  const pending = all.filter((m) => !free.has(`${m.kind}:${m.path.join(".")}`));
   const pictures = pending.filter((m) => m.kind === "image").length;
   const clips = pending.filter((m) => m.kind === "clip").map((m) => ({ seconds: m.oneShot ?? m.seconds ?? CLIP_SECONDS, quality: m.quality ?? "regular" }));
   const seconds = recordingSeconds ?? speechSeconds(script);
   const voiceAgain = spec.narration.kind === "voice" && !narrationCurrent(spec);
   return {
-    script, pictures, clips, seconds,
+    script, pictures, clips, seconds, free: all.length - pending.length,
     presenter: spec.presenter && presenterNeeded(spec) ? presenterCredits(spokenSeconds(spec), spec.presenter.quality) : 0,
     video: initial ? videoCredits(seconds) : 0,
     voice: !initial && voiceAgain && !isFilm(spec) ? voiceCredits(script) : 0,
     redo: initial ? 0 : pictureCredits(pictures),
     clipCredits: pending.filter((m) => m.kind === "clip").reduce((n, m) => n + pendingClipCredits(m), 0),
-    total: specCredits(spec, initial, recordingSeconds),
+    total: specCredits(spec, initial, recordingSeconds, before),
   };
 }
-function StoryPlan({ spec, creditsLeft, music, initial, recordingSeconds }: { spec: StorySpec; creditsLeft: number | null; music: string | null; initial: boolean; recordingSeconds?: number }) {
-  const p = storyPrice(spec, initial, recordingSeconds);
+function StoryPlan({ spec, creditsLeft, music, initial, recordingSeconds, before }: { spec: StorySpec; creditsLeft: number | null; music: string | null; initial: boolean; recordingSeconds?: number; before?: StorySpec }) {
+  const p = storyPrice(spec, initial, recordingSeconds, before);
   const missing = spec.backdrop ? -1 : spec.scenes.findIndex((s) => (s.source === "image" || s.source === "clip") && !s.imageId && s.description.trim().length < 3);
   const unchosen = spec.backdrop ? -1 : spec.scenes.findIndex((s) => (s.source === "own" && !s.assetId) || (s.source === "library" && !s.libraryId));
   const { byId } = useVoices();
@@ -468,11 +478,12 @@ function StoryPlan({ spec, creditsLeft, music, initial, recordingSeconds }: { sp
       ...(film ? [] : [[`New narration${voiceName ? ` · ${voiceName}` : ""}`, p.voice ? `${p.script.length.toLocaleString(SITE.locale)} characters` : "unchanged", p.voice] as [string, string, number | null]]),
       [`New pictures · ${storyStyles[spec.style].name}`, p.pictures ? `${p.pictures} to make` : "none", p.redo],
       [clipsRow, p.clips.length ? p.clips.map((c) => `${c.seconds} s${c.quality === "high" ? " HQ" : ""}`).join(", ") : "none", p.clipCredits],
+      ...(p.free ? [["Free redo", p.free === 1 ? "1 scene made again" : `${p.free} pictures and clips made again`, 0] as [string, string, number | null]] : []),
       ...presenter,
       ["Subtitles, transitions, timing" + (music ? ", music" : "") + (spec.sounds?.enabled ? ", sound effects" : ""), "rendering", 0],
     ];
   return (
-    <EditorSection title="Plan and price" hint={initial ? `A new video costs 1 credit per started ${SECONDS_PER_CREDIT} seconds, everything included. If it fails, the credits come back.` : "Only new AI work costs credits; text, subtitles, timing, music and sound effect changes are free."}>
+    <EditorSection title="Plan and price" hint={initial ? `A new video costs 1 credit per started ${SECONDS_PER_CREDIT} seconds, everything included. If it fails, the credits come back.` : "Only new AI work costs credits; text, subtitles, timing, music and sound effect changes are free, and so is a scene's first redo (up to three scenes of a video)."}>
       <table className="story-plan">
         <tbody>
           {rows.map(([what, detail, credits]) => (

@@ -220,7 +220,7 @@ export function VideoPage() {
         </div>
         {!making(video) && (spec.format === "highlight"
           ? <HighlightEditor spec={spec} onChange={(next: HighlightSpec) => setSpec(next)} />
-          : <VideoEditor spec={spec} onChange={(next: StorySpec) => setSpec(next)} initial={false} renderedSeconds={video.duration || undefined} creditsLeft={user ? Math.max(0, user.limit - user.used) : null} />)}
+          : <VideoEditor spec={spec} onChange={(next: StorySpec) => setSpec(next)} initial={false} before={video.videoAssetId && video.spec?.format === "story" ? (video.spec as StorySpec) : undefined} renderedSeconds={video.duration || undefined} creditsLeft={user ? Math.max(0, user.limit - user.used) : null} />)}
       </section>
       {confirm && (
         <ConfirmDialog title="Delete this video?" onClose={() => setConfirm(false)} onConfirm={async () => { await del(`/videos/${video.id}`); navigate("/app/videos"); }}>
