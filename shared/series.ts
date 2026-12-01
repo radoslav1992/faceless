@@ -79,11 +79,14 @@ export const seriesSettingsSchema = z.object({
 export type SeriesSettings = z.infer<typeof seriesSettingsSchema>;
 /** The recurring characters every episode is drawn with: a drama's cast, else the series' main character. */
 export const seriesSubject = (s: Pick<SeriesSettings, "subject" | "drama">) => (s.drama ? castSubject(s.drama.cast) : s.subject);
-/** A template's starting choices. */
+/**
+ * A template's starting choices. A new series starts with review on: its owner looks at each episode before it posts
+ * (the networks act against channels of automated videos nobody looked at), and switches it off when they trust it.
+ */
 export const defaultSeriesSettings = (template: TemplateId = "facts"): SeriesSettings => {
   const t = templates[template];
   const seconds = (episodeLengths as readonly number[]).includes(t.seconds) ? t.seconds : 60;
-  return seriesSettingsSchema.parse({ style: t.style, voiceId: t.voice, seconds, music: { mood: t.music }, sounds: true });
+  return seriesSettingsSchema.parse({ style: t.style, voiceId: t.voice, seconds, music: { mood: t.music }, sounds: true, review: true });
 };
 /**
  * Credits an episode of the series takes (its length, plus the scenes brought to life). A drama shot like a film

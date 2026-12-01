@@ -71,18 +71,18 @@ function refusal(a: AccountRow, video: VideoRow, privately: boolean) {
   if (privately && a.platform === "instagram") return "Instagram can't post privately. Leave it out, or post publicly.";
   return unfit(video, a.platform);
 }
-/** Posts a ready video to accounts: now (in a minute) or at `at`. Approves an episode still waiting for review. */
-publishing.post("/videos/:id/publish", async (c) => {
-  const user = c.get("user");
-  const body = z.object({
-    accountIds: z.array(z.uuid()).min(1).max(30), at: atSchema.optional(), private: z.boolean().default(false),
-    /** YouTube's audience question, required when posting to YouTube. */
-    madeForKids: z.boolean().optional(),
-  }).parse(await c.req.json());
-  const video: VideoRow = await ownedVideo(c.env, user.id, c.req.param("id"));
+export const publishSchema = z.object({
+  accountIds: z.array(z.uuid()).min(1).max(30), at: atSchema.optional(), private: z.boolean().default(false),
+  /** YouTube's audience question, required when posting to YouTube. */
+  madeForKids: z.boolean().optional(),
+});
+/** What posting a video would do, checked: the video, the accounts and the time. Nothing is saved. */
+export async function planPublish(env: Env, userId: string, videoId: string, input: unknown) {
+  const body = publishSchema.parse(input);
+  const video: VideoRow = await ownedVideo(env, userId, videoId);
   if (video.render_status !== "ready") throw new HTTPException(409, { message: "This video is still being made. Post it when it's ready." });
   const ids = [...new Set(body.accountIds)];
-  const accounts = await accountsById(c.env, user.id, ids);
+  const accounts = await accountsById(env, userId, ids);
   if (accounts.length !== ids.length) throw new HTTPException(404, { message: "Social account not found." });
   for (const a of accounts) {
     const problem = refusal(a, video, body.private);
@@ -92,13 +92,24 @@ publishing.post("/videos/:id/publish", async (c) => {
     throw new HTTPException(400, { message: `Say whether this video is made for kids. ${KIDS_QUESTION}` });
   const at = body.at ?? now() + LEAD;
   checkTime(at);
-  const created = await insertPublications(c.env, video, accounts, at, false, { private: body.private, madeForKids: body.madeForKids ?? null });
+  return { video, accounts, at, body, now: body.at === undefined };
+}
+/** Posts a ready video to accounts: now (in a minute) or at `at`. Approves an episode still waiting for review. */
+export async function publishVideo(env: Env, userId: string, videoId: string, input: unknown) {
+  const { video, accounts, at, body } = await planPublish(env, userId, videoId, input);
+  const created = await insertPublications(env, video, accounts, at, false, { private: body.private, madeForKids: body.madeForKids ?? null });
   // Posting it is approving it (once its posts are saved).
-  if (video.status !== "approved") await c.env.DB.prepare("UPDATE videos SET status='approved',reviewed_at=?,updated_at=? WHERE id=?").bind(now(), now(), video.id).run();
-  const rows = await c.env.DB.prepare(`${SELECT_PUBLICATION} WHERE p.video_id=? AND p.user_id=? AND p.id IN (${created.map(() => "?").join(",")}) ORDER BY p.scheduled_at`)
-    .bind(video.id, user.id, ...created).all();
-  return c.json({ scheduledAt: at, publications: rows.results }, 201);
-});
+  if (video.status !== "approved") await env.DB.prepare("UPDATE videos SET status='approved',reviewed_at=?,updated_at=? WHERE id=?").bind(now(), now(), video.id).run();
+  const rows = await env.DB.prepare(`${SELECT_PUBLICATION} WHERE p.video_id=? AND p.user_id=? AND p.id IN (${created.map(() => "?").join(",")}) ORDER BY p.scheduled_at`)
+    .bind(video.id, userId, ...created).all();
+  return { scheduledAt: at, publications: rows.results };
+}
+/** A video's posts, newest first: where, when, how it went. */
+export async function videoPublications(env: Env, userId: string, videoId: string) {
+  const video = await ownedVideo(env, userId, videoId);
+  return (await env.DB.prepare(`${SELECT_PUBLICATION} WHERE p.video_id=? AND p.user_id=? ORDER BY p.scheduled_at DESC LIMIT 200`).bind(video.id, userId).all()).results;
+}
+publishing.post("/videos/:id/publish", async (c) => c.json(await publishVideo(c.env, c.get("user").id, c.req.param("id"), await c.req.json()), 201));
 
 /** Everything scheduled and posted in a range (the schedule view), with each video's title and cover. */
 publishing.get("/publications", async (c) => {
@@ -113,12 +124,7 @@ publishing.get("/publications", async (c) => {
   ).bind(user.id, from, to).all();
   return c.json({ publications: rows.results });
 });
-publishing.get("/videos/:id/publications", async (c) => {
-  const user = c.get("user");
-  const video = await ownedVideo(c.env, user.id, c.req.param("id"));
-  const rows = await c.env.DB.prepare(`${SELECT_PUBLICATION} WHERE p.video_id=? AND p.user_id=? ORDER BY p.scheduled_at DESC LIMIT 200`).bind(video.id, user.id).all();
-  return c.json({ publications: rows.results });
-});
+publishing.get("/videos/:id/publications", async (c) => c.json({ publications: await videoPublications(c.env, c.get("user").id, c.req.param("id")) }));
 
 async function ownedPublication(env: Env, userId: string, publicationId: string) {
   const p = id.safeParse(publicationId).success

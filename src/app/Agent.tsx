@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowUp, Check, CircleAlert, Coins, ExternalLink, Pencil, Plus, Sparkles, Trash2, Wand2, X } from "lucide-react";
-import { ApiError, api, del, errorText, fileUrl, post, put, seconds, useApi, usePoll } from "../lib";
+import { ApiError, api, del, errorText, fileUrl, post, put, seconds, useApi, usePoll, when } from "../lib";
 import { Modal, Spinner, Switch, useToast } from "../ui";
 import { t } from "../../shared/i18n";
 import { creditsLabel } from "../../shared/credits";
@@ -25,7 +25,7 @@ type Live = {
 
 /** What each tool is doing, in words. */
 const STEPS: Record<string, string> = {
-  import_product: "Reading the product's page", write_draft: "Writing the draft", edit_draft: "Changing the draft", get_draft: "Reading the draft", search_library: "Searching the library",
+  import_product: "Reading the product's page", list_channels: "Looking at your channels", publish_video: "Scheduling the post", list_posts: "Checking the posts", write_draft: "Writing the draft", edit_draft: "Changing the draft", get_draft: "Reading the draft", search_library: "Searching the library",
   list_my_files: "Looking at your files", list_voices: "Looking at the voices", show_media: "Showing media", make_video: "Making the video",
   get_video: "Checking the video", list_videos: "Looking at your videos", list_video_types: "Looking at the video types", get_account: "Checking your credits",
   load_skill: "Loading a skill", list_series: "Looking at your series", set_series_status: "Updating the series", list_long_videos: "Looking at your long videos",
@@ -35,7 +35,9 @@ const stepLabel = (tool: string) => STEPS[tool] ?? "Working";
 /** The steps that take a while, said while they run. */
 const SLOW: Record<string, string> = { write_draft: "this takes a minute or two", find_clips: "this can take a few minutes", import_video: "this can take a few minutes" };
 /** What a confirmation is for, in words. */
-const ACTIONS: Record<string, string> = { make_video: "Make the video", make_clip: "Cut the clip", find_clips: "Transcribe the video to find clips in it" };
+const ACTIONS: Record<string, string> = { make_video: "Make the video", make_clip: "Cut the clip", find_clips: "Transcribe the video to find clips in it", publish_video: "Post the video" };
+/** The browser's time zone: the times the owner names are read in it. */
+const zone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return undefined; } };
 
 /** A turn's events as they arrive (server-sent events: one JSON object per `data:` line). */
 async function stream(path: string, body: unknown, on: (e: TurnEvent) => void) {
@@ -155,7 +157,14 @@ function Action({ action, onDecide, disabled }: { action: PendingAction; onDecid
     <div className={`agent-card agent-action ${action.status}`}>
       <div>
         <strong>{ACTIONS[action.tool] ?? "Go ahead"}</strong>{action.summary && <>: <span translate="no">“{action.summary}”</span></>}
-        <div className="row small muted" style={{ gap: 6, marginTop: 4 }}><Coins size={14} aria-hidden="true" /> {creditsLabel(action.credits)}</div>
+        {action.publish
+          ? (
+            <div className="small muted" style={{ marginTop: 4, display: "grid", gap: 2 }}>
+              {action.publish.channels.map((c) => <span key={c} translate="no">{c}</span>)}
+              <span>{action.publish.at ? when(action.publish.at) : "Now"}{action.publish.private && <> · Privately</>}</span>
+            </div>
+          )
+          : <div className="row small muted" style={{ gap: 6, marginTop: 4 }}><Coins size={14} aria-hidden="true" /> {creditsLabel(action.credits)}</div>}
       </div>
       {action.status === "pending"
         ? (
@@ -289,7 +298,7 @@ export function Agent() {
         started.current = chatId;
         navigate(`/app/assistant/${chatId}`, { replace: true });
       }
-      const taken = await turn(chatId, "messages", { text: said }, [...(chat?.id === chatId ? chat.items : []), { kind: "user", id: `new-${Date.now()}`, text: said }]);
+      const taken = await turn(chatId, "messages", { text: said, zone: zone() }, [...(chat?.id === chatId ? chat.items : []), { kind: "user", id: `new-${Date.now()}`, text: said }]);
       // Not taken (the assistant was still working): the words go back in the box.
       if (!taken) setText((now) => now || said);
     } catch (e) {
@@ -299,7 +308,7 @@ export function Agent() {
   };
   const decide = (action: PendingAction, decision: "confirm" | "decline") => {
     if (!chat || busy) return;
-    void turn(chat.id, "actions", { id: action.id, decision }, chat.items);
+    void turn(chat.id, "actions", { id: action.id, decision, zone: zone() }, chat.items);
   };
   const remove = async () => {
     if (!chat || busy || !window.confirm(t("Delete this chat? Its drafts go with it; videos you made stay."))) return;

@@ -105,6 +105,11 @@ export const storySpec = z.object({
   /** An on-screen presenter speaking the AI voice (shared/presenter.ts); needs the AI voice and no background clip. */
   presenter: presenterSchema.nullable().default(null),
   generated: generatedVoice.optional(),
+  /**
+   * The scenes whose free redo was given (freeRedos), by their description's key, with what it made again. Kept by
+   * the server: the browser never sets it.
+   */
+  redone: z.record(z.string().max(40), z.array(z.enum(["image", "clip"])).max(2)).optional(),
   /** Server-owned: the presenter's video, made for `key` (presenterKey: the avatar, its quality and the words) from the recording `voiceAssetId`. */
   presented: z.object({ key: z.string().max(300), assetId: uuid, voiceAssetId: uuid }).optional(),
   /** Post text (TikTok description, Instagram caption, YouTube description). */
@@ -349,12 +354,51 @@ export function pendingMedia(spec: Spec): PendingMedia[] {
   });
   return out;
 }
+/** How many scenes of one video are made again for free (each once). */
+export const FREE_REDO_SCENES = 3;
+/** A scene's key for its free redo: its description's (another description is another picture, not a redo). */
+export const redoKey = (description: string) => fingerprint(description.trim());
+/**
+ * The free redo. The AI can get a picture or a clip wrong (a hand with six fingers, a face that changed): making one
+ * scene's picture or clip again, as it was asked for, costs nothing the first time. Free are, of an edit's pending
+ * pictures and clips, those of a scene that
+ *  - is where it was, with the same description, in the same art style (and a clip of the same length and quality),
+ *  - had the picture or clip in `before` (the video as it is stored) and now asks for it again, and
+ *  - has not had its free redo: one per scene, covering its picture and its clip when both are redone together,
+ * for up to FREE_REDO_SCENES scenes of a video (the site pays the provider for each).
+ * A redo that was given and never arrived (its run failed) stays free. Not a product ad's pictures and shots (they
+ * are priced by the ad's film model, many credits a shot). Returns them, and `keys`: what to record as given
+ * (`redone` of the spec).
+ */
+export function freeRedos(spec: Spec, before?: Spec): { media: Set<PendingMedia>; keys: Record<string, ("image" | "clip")[]> } {
+  const media = new Set<PendingMedia>(), keys: Record<string, ("image" | "clip")[]> = {};
+  if (!before || isHighlight(spec) || isHighlight(before) || spec.style !== before.style) return { media, keys };
+  const given = before.redone ?? {};
+  let left = FREE_REDO_SCENES - Object.keys(given).length;
+  for (const m of pendingMedia(spec)) {
+    if (m.path[0] !== "scenes" || m.oneShot || m.sheet || m.product) continue;
+    const i = m.path[1] as number, now = spec.scenes[i], was = before.scenes[i];
+    if (!now || !was || was.description !== now.description || was.source !== now.source) continue;
+    if (m.kind === "clip" && (was.clipSeconds !== now.clipSeconds || was.clipQuality !== now.clipQuality || was.clipModel !== now.clipModel)) continue;
+    const key = redoKey(now.description);
+    const had = m.kind === "image" ? !!was.imageId && !now.imageId : !!was.clipId && !now.clipId;
+    const asked = m.kind === "image" ? !was.imageId : !was.clipId;
+    // The first redo of the scene; or one given before that never arrived.
+    if (had ? !given[key] && (!!keys[key] || left > 0) : asked && given[key]?.includes(m.kind)) {
+      if (!keys[key] && !given[key]) left--;
+      media.add(m);
+      keys[key] = [...new Set([...(keys[key] ?? given[key] ?? []), m.kind])];
+    }
+  }
+  return { media, keys };
+}
 /**
  * Credits to make a video ready. A new video costs its length (narration and every picture included, `seconds`: the
  * owner's recording when it narrates); a made one only what an edit asks for again: new narration for changed words,
  * new pictures. AI clips are paid by their length either way, and a presenter by the voice's length whenever it has no
- * video for the current avatar, quality and words. A clip of a long video costs its moment's length, and again only
- * when an edit (from `before`, the stored spec) moves it mostly off the footage it was last paid for (paidMoment).
+ * video for the current avatar, quality and words. A scene's first redo is free (freeRedos, against `before`, the
+ * stored spec). A clip of a long video costs its moment's length, and again only when an edit (from `before`) moves
+ * it mostly off the footage it was last paid for (paidMoment).
  */
 export function specCredits(spec: Spec, initial: boolean, seconds?: number, before?: Spec) {
   // A clip: its moment's length when it is new, or moved mostly onto footage that wasn't paid for; other edits are
@@ -368,10 +412,14 @@ export function specCredits(spec: Spec, initial: boolean, seconds?: number, befo
     const kept = !!paid && paid.assetId === spec.source.assetId && momentOverlap(paid, spec.source) >= 0.5;
     return kept ? 0 : highlightCredits(length);
   }
-  const pending = pendingMedia(spec);
-  const clips = pending.filter((m) => m.kind === "clip").reduce((n, m) => n + pendingClipCredits(m), 0);
+  const all = pendingMedia(spec);
   const presenter = spec.presenter && presenterNeeded(spec) ? presenterCredits(spokenSeconds(spec), spec.presenter.quality) : 0;
-  if (initial) return videoCredits(seconds ?? spokenSeconds(spec)) + clips + presenter;
+  if (initial) return videoCredits(seconds ?? spokenSeconds(spec)) + all.filter((m) => m.kind === "clip").reduce((n, m) => n + pendingClipCredits(m), 0) + presenter;
+  // An edit of a made video: what it makes again, less each scene's free redo. (pendingMedia makes its list anew each
+  // time, so the free ones are told by where they are.)
+  const free = new Set([...freeRedos(spec, before).media].map((m) => `${m.kind}:${m.path.join(".")}`));
+  const pending = all.filter((m) => !free.has(`${m.kind}:${m.path.join(".")}`));
+  const clips = pending.filter((m) => m.kind === "clip").reduce((n, m) => n + pendingClipCredits(m), 0);
   // A film records no narration: its lines are said in its clips.
   const voice = spec.narration.kind === "voice" && !narrationCurrent(spec) && !isFilm(spec) ? voiceCredits(storyScript(spec.scenes)) : 0;
   return voice + pictureCredits(pending.filter((m) => m.kind === "image").length) + clips + presenter;

@@ -77,7 +77,7 @@ under `/api/admin` answers 404 to anyone else.
   made once more (`Line not heard in a shot, making it again` in the logs), which fal bills and the owner is not
   charged for. The voices come from a short ElevenLabs sample of each cast member's voice, so they are like the
   chosen voices, not identical to them. Any shot can be made again from the episode's editor (**New take**, 2
-  credits). A shot the content filter refuses fails the episode (refunded); making it again continues from the
+  credits; free the first time for up to three shots of an episode). A shot the content filter refuses fails the episode (refunded); making it again continues from the
   shots already made, so change that shot's words or picture first. After the last episode the series pauses and
   says so; raise the number of episodes and resume to go on. Rejecting or deleting an episode takes it out of the
   story the next one is written from. Episodes cost what any episode of that length does; a dialogue is a few short
@@ -110,6 +110,15 @@ under `/api/admin` answers 404 to anyone else.
   whole for a while. The logs say `Agent model failed` (an error, or with `timeout: true` no answer in two minutes),
   `Agent model gave no answer`, `Agent tool failed` with the tool's name, and `Agent turn failed`, never with the
   conversation. "The assistant isn't set up on this site yet" means `migrations/0017_agent.sql` is not applied.
+  It also **posts**: asked to post a made video, it shows the channels and the time and waits for the owner to
+  confirm, then schedules the post as the Publish screen does (channels are connected on the Channels page only).
+- **A free redo**: in a made video, making one scene's picture or clip again without changing the scene is free the
+  first time (a garbled face, a bad take), for up to three scenes of a video; the second redo of the same scene, and
+  a fourth scene's, cost as usual. Product ads are left out (their shots use the expensive film models). The site
+  pays the provider for a free redo: a picture is a few cents, a film shot about $0.40, so at most about $1.30 a
+  video. `FREE_REDO_SCENES` in `shared/formats.ts` changes the three.
+- **New series start with review on**: an episode waits for the owner before it posts, and they switch review off
+  when the episodes come out as they want. Series made before keep their setting.
 - **Photos of people**: in the **Holiday greeting** style, everyone can add up to four photos of the
   people they greet and tick that they have their permission; the video's pictures then show those people, drawn in
   its art style. To take it back to administrators only: set `PEOPLE_PHOTOS_OPEN` to `false` in `shared/people.ts`.

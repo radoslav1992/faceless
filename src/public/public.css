@@ -408,3 +408,10 @@
 .turnstile { min-height: 65px; }
 .website-note { display: flex; gap: 10px; align-items: center; padding: 10px 14px; border-radius: 14px; background: var(--surface-2); font-size: 14px; overflow-wrap: anywhere; }
 @media (max-width: 520px) { .auth-card { padding: 24px 18px; border-radius: 22px; } }
+
+/* The home page's promises: six cards, three across, two on a tablet, one on a phone. */
+.feature-list.promises { grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.feature-list.promises .feature h3 { font-family: var(--font); font-size: 17px; letter-spacing: -0.01em; }
+.feature-list.promises .feature p { color: #c3cbc5; font-size: 14.5px; }
+@media (max-width: 900px) { .feature-list.promises { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 600px) { .feature-list.promises { grid-template-columns: 1fr; } }

@@ -15,8 +15,7 @@ import { heygenEnabled } from "./providers/heygen";
 import { adModelsFor } from "./ad";
 import { PEOPLE_PHOTOS_OPEN } from "../shared/people";
 import {
-  isFilm, isHighlight, paidMoment, playedSounds, presenterNeeded, referencedAssets, referencedLibrary, specCredits, specHook, specSchema, visualPart, type HighlightSpec, type Spec, type StorySpec,
-} from "../shared/formats";
+  isFilm, isHighlight, paidMoment, playedSounds, presenterNeeded, referencedAssets, referencedLibrary, specCredits, specHook, specSchema, visualPart, type HighlightSpec, type Spec, type StorySpec, freeRedos } from "../shared/formats";
 import { storyScript, STORY_MAX_CHARS, STORY_MAX_SECONDS } from "../shared/story";
 import { creditsLabel } from "../shared/credits";
 import { OFFERED } from "./sounds";
@@ -203,6 +202,11 @@ async function rerun(env: Env, user: DbUser, video: any, spec: Spec, key: string
   if (await storageFull(env, user.id)) throw refusal("STORAGE_FULL");
   const credits = video.video_asset ? specCredits(spec, false, undefined, before) : await newVideoCredits(env, user.id, spec);
   if (credits > 0) canCreate(a, credits);
+  // The free redos this run gives are recorded with the video: one per scene (a video never made has none).
+  if (video.video_asset && !isHighlight(spec) && !isHighlight(before)) {
+    const given = freeRedos(spec, before).keys;
+    if (Object.keys(given).length) spec = { ...spec, redone: { ...before.redone, ...given } };
+  }
   const runId = uid(), t = now();
   try {
     await env.DB.batch([
@@ -281,7 +285,7 @@ videos.post("/", async (c) => {
  * only the server's runs do.
  */
 function stripGenerated(spec: Spec): Spec {
-  const { generated: _g, presented: _p, tracked: _t, paid: _m, ...rest } = spec as Spec & { generated?: unknown; presented?: unknown; tracked?: unknown; paid?: unknown };
+  const { generated: _g, presented: _p, tracked: _t, paid: _m, redone: _r, ...rest } = spec as Spec & { generated?: unknown; presented?: unknown; tracked?: unknown; paid?: unknown; redone?: unknown };
   return rest as Spec;
 }
 /**
@@ -290,10 +294,12 @@ function stripGenerated(spec: Spec): Spec {
  * moment was kept takes its stored one, so a chain of edits starting from it is priced against one moment too.
  */
 function serverParts(stored: Spec, next: Spec) {
-  const s = stored as Spec & { generated?: unknown; presented?: unknown; tracked?: unknown };
+  const s = stored as Spec & { generated?: unknown; presented?: unknown; tracked?: unknown; redone?: unknown };
   const presenter = !isHighlight(next) && !!next.presenter;
   return {
     ...(s.generated ? { generated: s.generated } : {}), ...(s.presented && presenter ? { presented: s.presented } : {}), ...(s.tracked ? { tracked: s.tracked } : {}),
+    // The scenes that had their free redo (shared/formats.ts freeRedos).
+    ...(s.redone ? { redone: s.redone } : {}),
     ...(isHighlight(stored) ? { paid: paidMoment(stored) } : {}),
   };
 }

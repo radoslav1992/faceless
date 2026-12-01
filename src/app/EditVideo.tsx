@@ -9,8 +9,10 @@ import "./create.css";
 // The editor of a draft or a made video: the timeline editor (StoryEditor) with its music and background clip from the
 // shared library, and the post's text (title, description, hashtags).
 
-export function VideoEditor({ spec, onChange, initial, renderedSeconds, creditsLeft }: {
+export function VideoEditor({ spec, onChange, initial, renderedSeconds, creditsLeft, before }: {
   spec: StorySpec; onChange: (spec: StorySpec) => void; initial: boolean; renderedSeconds?: number; creditsLeft: number | null;
+  /** The made video as it is stored: what an edit is priced against (a scene's first redo is free, for a few scenes). */
+  before?: StorySpec;
 }) {
   const music = useApi<{ items: LibraryItem[] }>("/library?kind=music");
   const clips = useApi<{ items: LibraryItem[] }>(spec.backdrop ? "/library?kind=clip" : null);
@@ -22,7 +24,7 @@ export function VideoEditor({ spec, onChange, initial, renderedSeconds, creditsL
   useEffect(() => setTags(spec.hashtags.join(" ")), [spec.hashtags]);
   return (
     <div className="stack" style={{ gap: 18 }}>
-      <StoryEditor spec={spec} onChange={onChange} initial={initial} upload={upload.timing} renderedSeconds={renderedSeconds} creditsLeft={creditsLeft}
+      <StoryEditor spec={spec} onChange={onChange} initial={initial} before={before} upload={upload.timing} renderedSeconds={renderedSeconds} creditsLeft={creditsLeft}
         music={track?.name ?? (spec.music ? "Your track" : null)} onMusic={() => setPicker("music")}
         backdrop={clip ? { name: clip.name, url: clip.url, duration: clip.duration } : null} onBackdrop={() => setPicker("clip")} />
       {!spec.music && (
