@@ -117,6 +117,12 @@ under `/api/admin` answers 404 to anyone else.
   a fourth scene's, cost as usual. Product ads are left out (their shots use the expensive film models). The site
   pays the provider for a free redo: a picture is a few cents, a film shot about $0.40, so at most about $1.30 a
   video. `FREE_REDO_SCENES` in `shared/formats.ts` changes the three.
+- **Translate**: a made video's page has **Translate**: choose up to five languages, read each translation and its
+  price (translating is free, 30 an hour), then make them. Each is a new video with the same pictures and the words
+  said again by the same voice, for the price of the voice alone (1 credit per started 30 seconds); the site pays
+  the provider for the voice only. Not for films with acted shots, videos with a presenter, one-shot ads, clips of
+  long videos or videos narrated by the owner's own recording. The quality of a translation is the writer model's:
+  `Text model fell back` in the logs means the usual text model translated instead.
 - **Credit history**: Billing lists every credit spent, given back or added (videos, edits, free redos, failed videos
   with their credits back, packs, each month's credits and what rolled over). It reads the existing tables, so there
   is nothing to migrate. A deleted video's lines go with it; the page says how many credits of the month that was.
