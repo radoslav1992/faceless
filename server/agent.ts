@@ -4,6 +4,8 @@ import { z } from "zod";
 import type { App, DbUser, Env } from "./types";
 import { now, uid } from "./types";
 import { json, ownedVideo } from "./db";
+import { listenTo } from "./highlights";
+import { HIGHLIGHT_MAX_SECONDS } from "../shared/highlights";
 import { isAdmin } from "./auth";
 import { hit } from "./security";
 import { allowance } from "./billing";
@@ -67,6 +69,8 @@ type Stored = {
   results?: ToolResult[];
   /** A user message of tool results: what they show. */
   cards?: Card[];
+  /** The owner's message: the videos they attached to it (their own uploads). */
+  files?: { id: string; name: string; seconds: number }[];
 };
 type Row = { id: string; seq: number; role: "user" | "assistant"; content: Stored };
 type Chat = { id: string; user_id: string; title: string; busy_until: number };
@@ -107,7 +111,8 @@ function chatItems(rows: Row[]): ChatItem[] {
   rows.forEach((row, i) => {
     const text = row.content.blocks.filter((b): b is Extract<Block, { type: "text" }> => b.type === "text").map((b) => b.text).join("\n\n").trim();
     if (row.role === "user") {
-      if (text) items.push({ kind: "user", id: row.id, text });
+      const files = row.content.files?.map((f) => ({ id: f.id, name: f.name }));
+      if (text || files?.length) items.push({ kind: "user", id: row.id, text, ...(files?.length && { files }) });
       return;
     }
     // Its tools' results are in the next message (or, while it waits for the owner, with the message itself).
@@ -231,6 +236,11 @@ const ownTools: ToolDef[] = [
     name: "make_video",
     description: "Makes a draft into a video. It spends credits, so the app first shows the owner what it costs and waits for them to confirm: call it when they want the video made, without asking in words first. Its result says whether it was made or declined.",
     input_schema: obj({ draft: { type: "string" } }, ["draft"]),
+  },
+  {
+    name: "prepare_video",
+    description: "Gets one of the owner's own videos (one they attached or imported) ready to be edited: waits until it is checked and listened to (its speech found, free up to 10 minutes of video). Call it before find_clips or make_clip on a video. It can take a minute; if it answers that it is still working, call it again.",
+    input_schema: obj({ video: { type: "string", description: "The video's id (from the attachment, or list_long_videos)." } }, ["video"]),
   },
   {
     name: "animate_video",
@@ -441,6 +451,7 @@ async function freeTool(run: Run, name: string, input: any): Promise<ToolOutput>
       return { value: { name: p.name, description: p.description, price: p.price || undefined, product_photos: p.photos, ...(!p.photos.length && { note: "No photo could be fetched from the page: ask the owner to upload the product's photos." }) }, cards: shown };
     }
     case "show_media": return showMedia(run, input);
+    case "prepare_video": return prepareVideo(run, input);
     case "list_channels": {
       const t = now();
       const rows = (await env.DB.prepare("SELECT id,platform,name,handle,status,expires_at FROM social_accounts WHERE user_id=? ORDER BY created_at").bind(user.id).all<{ id: string; platform: PlatformId; name: string; handle: string | null; status: string; expires_at: number | null }>()).results;
@@ -476,6 +487,33 @@ async function freeTool(run: Run, name: string, input: any): Promise<ToolOutput>
     default:
       if (SHARED_TOOLS.includes(name)) return { value: await apiTool(env, user, name, input) };
       throw new HTTPException(404, { message: `Unknown tool: ${name}` });
+  }
+}
+/** How often prepare_video looks again, and how long it waits in one call (ms). Tests wait less. */
+const patience = { every: 3000, most: 100000 };
+export const setAgentWaiting = (every: number, most: number) => { patience.every = every; patience.most = most; };
+/**
+ * One of the owner's videos, ready to edit: checked, and listened to (started here when nobody did). Waits for both,
+ * as long as one tool call may; a long video that must be paid for is said so, and one where nobody speaks.
+ */
+async function prepareVideo(run: Run, input: any): Promise<ToolOutput> {
+  const { env, user } = run, id = String(input?.video || ""), until = Date.now() + patience.most;
+  for (;;) {
+    const s = await listenTo(env, user, id);
+    const about = { video: s.id, name: s.name, seconds: Math.round(s.duration) };
+    if (s.status === "failed") throw new HTTPException(400, { message: "This video can't be used. Ask the owner to attach it again." });
+    if (s.status === "ready") {
+      if (s.speech === "found") return { value: {
+        ...about, ready: true, language: s.speechLanguage, moments: s.moments.length, wholeAsOneClip: s.duration <= HIGHLIGHT_MAX_SECONDS,
+        note: s.duration <= HIGHLIGHT_MAX_SECONDS
+          ? "It can be edited whole: make_clip with whole: true (and graphics: true for an editor's graphics). find_clips is not needed."
+          : "It is longer than 3 minutes: find its best moments with find_clips, then make_clip for the ones the owner wants.",
+      } };
+      if (s.speech === "none") return { value: { ...about, ready: false, note: "Nobody speaks in this video (or it has no sound): there is nothing to caption or to plan graphics from. Say so." } };
+      if (s.speech !== "pending") return { value: { ...about, ready: false, transcribeCredits: s.transcribeCredits, note: "It is longer than 10 minutes, so listening to it costs credits: find_clips with these credits does it, after the owner confirms." } };
+    }
+    if (Date.now() >= until) return { value: { ...about, ready: false, note: "It is still being checked or listened to. Call prepare_video again." } };
+    await new Promise((done) => setTimeout(done, patience.every));
   }
 }
 /** The tools that spend credits or post a video: priced and checked before they run, and run only on the owner's word. */
@@ -536,9 +574,13 @@ async function spending(run: Run, call: { id: string; name: string; input: any }
   }
   if (call.name === "make_clip") {
     const source: any = await apiTool(env, user, "get_long_video", { id: String(call.input?.source || "") });
-    const m = Number.isInteger(call.input?.moment) ? source.moments?.[call.input.moment] : null;
-    const start = m ? m.start : Number(call.input?.start), end = m ? m.end : Number(call.input?.end);
-    if (!(end > start)) throw new HTTPException(400, { message: "Give a moment's index from find_clips, or the clip's start and end in seconds." });
+    const whole = call.input?.whole === true;
+    if (whole && source.duration > HIGHLIGHT_MAX_SECONDS) throw new HTTPException(400, { message: "A clip is up to 3 minutes long, and this video is longer: find clips in it instead." });
+    const m = !whole && Number.isInteger(call.input?.moment) ? source.moments?.[call.input.moment] : null;
+    const start = whole ? 0 : m ? m.start : Number(call.input?.start), end = whole ? Number(source.duration) : m ? m.end : Number(call.input?.end);
+    if (!(end > start)) throw new HTTPException(400, { message: "Give a moment's index from find_clips, the clip's start and end in seconds, or whole: true." });
+    // Graphics are planned from what is said: without the video's speech there is nothing to plan from.
+    if (call.input?.graphics === true && source.speech !== "found") throw new HTTPException(409, { message: "This video hasn't been listened to yet. Call prepare_video first." });
     return { id: call.id, tool: call.name, summary: String(call.input?.title || m?.title || source.name || ""), credits: Math.max(1, Math.ceil((end - start) / 60)), status: "pending" };
   }
   if (call.name === "find_clips" && Number(call.input?.credits) > 0) {
@@ -616,6 +658,7 @@ function systemPrompt(skills: SkillRow[], zone: string) {
     "- Tools that spend credits (make_video, make_clip, find_clips with credits) do not run at once: the app shows the owner what will be made and what it costs, and runs the tool when they confirm. So call the tool as soon as the owner wants the thing made, without asking for a yes in words first, and never say something is being made before the tool's result says so. If the owner declines, ask what to change.",
     "- Suggest media by showing it. Find it with search_library (music, sound effects, background clips, pictures), list_my_files (the owner's uploads) or list_voices, then call show_media with the best few and a short note on each: the owner sees the pictures and plays the clips, music and voices in the chat.",
     "- A video takes a few minutes to make. It shows in the chat and updates by itself, so do not call get_video again and again: check a video only when asked.",
+    "- The owner's own videos: they can attach a video to a message with the paperclip (or give a link to the file: import_video). Call prepare_video on it first: it waits until the video is checked and listened to. A video of up to 3 minutes can then be edited whole (make_clip with whole: true); a longer one is cut into its best moments (find_clips, then make_clip for each). With graphics: true a clip is edited as a human editor would edit a talking video: a title card over the hook, a label on each numbered point, lists that build up as they are named and key terms shown large, all planned from what is said and shown where it is said, in the owner's brand colour (color) when they name one. Offer graphics for a talking video that explains something; say that the owner can change every graphic in the clip's editor afterwards. Captions, pauses cut out and the speaker kept in frame come with every clip.",
     `- Moving scenes: a narrated video shows a picture per scene, moving slowly (a slow zoom or pan). Any scene's picture can instead be brought to life as an AI clip made from it: ${CLIP_CREDITS.regular} credit per ${CLIP_SECONDS} seconds of clip, ${CLIP_CREDITS.high} in high quality, and a scene takes a 5 or 10 second clip. In a draft, use edit_draft (animate_all, animate_scenes); its price then includes the clips. In a video already made, use animate_video: it shows the owner the cost and waits. So when the owner wants video instead of a slideshow, offer this and say what it costs; never say scenes can't move.`,
     `- Posting: a finished video is posted to the owner's channels with publish_video (list_channels gives them). Like the tools that spend credits it waits for the owner's confirmation, which shows where and when it posts, so call it when they ask and never say a video is posted before the tool's result says it is scheduled. ${KIDS_QUESTION} Ask the owner that once before posting to YouTube and pass their answer. With no channel connected, say that channels are connected on the Channels page. Never post a video the owner has not seen: offer to post only after it is made and they have looked at it.`,
     "- get_account says how many credits are left. When something can't be afforded, say what it costs and what is left.",
@@ -762,7 +805,7 @@ function history(rows: Row[], live: Map<string, unknown[]>): ModelMessage[] {
     from = rows.length - HISTORY_ROWS;
     while (from < rows.length - 1 && !(rows[from].role === "user" && !rows[from].content.blocks.some((b) => b.type === "tool_result"))) from++;
   }
-  return rows.slice(from).map((r) => ({ role: r.role, content: live.get(r.id) ?? r.content.blocks }));
+  return rows.slice(from).map((r) => ({ role: r.role, content: live.get(r.id) ?? [...r.content.blocks, ...attached(r.content.files)] }));
 }
 
 type Emit = (e: TurnEvent) => void;
@@ -832,6 +875,12 @@ function toolResults(calls: { id: string }[], results: ToolResult[], text?: stri
   if (text) blocks.push({ type: "text", text });
   const cards = results.flatMap((r) => r.cards ?? []);
   return { blocks, ...(cards.length && { cards }) };
+}
+
+/** The videos attached to a message, as the model reads of them (the chat shows them as files). */
+function attached(files: Stored["files"]): Block[] {
+  if (!files?.length) return [];
+  return [{ type: "text", text: files.map((f) => `[The owner attached a video to this message: "${f.name}", id ${f.id}, ${Math.round(f.seconds)} seconds. It is one of their own videos: call prepare_video with this id before working with it.]`).join("\n") }];
 }
 
 // Routes --------------------------------------------------------------------------------------------------------------
@@ -917,7 +966,16 @@ async function turn(c: Context<App>, chat: Chat, zone: string | undefined, prepa
 }
 agent.post("/chats/:id/messages", async (c) => {
   const chat = await ownChat(c.env, c.get("user").id, c.req.param("id"));
-  const { text, zone } = z.object({ text: z.string().trim().min(1).max(AGENT_MESSAGE_MAX), zone: z.string().max(64).optional() }).parse(await c.req.json());
+  const { text, zone, attachments } = z.object({
+    text: z.string().trim().max(AGENT_MESSAGE_MAX).default(""), zone: z.string().max(64).optional(), attachments: z.array(z.uuid()).max(3).default([]),
+  }).refine((d) => d.text || d.attachments.length, "Write a message.").parse(await c.req.json());
+  // What is attached is the owner's own video upload (checked or still being checked), and nothing else.
+  const found = attachments.length
+    ? (await c.env.DB.prepare(`SELECT id,name,duration FROM media_assets WHERE user_id=? AND kind='upload' AND mime LIKE 'video/%' AND status IN ('ready','checking') AND id IN (${attachments.map(() => "?").join(",")})`)
+      .bind(c.get("user").id, ...attachments).all<{ id: string; name: string; duration: number }>()).results
+    : [];
+  if (found.length !== new Set(attachments).size) throw new HTTPException(400, { message: "A video you attached isn't there any more. Attach it again." });
+  const files = found.map((f) => ({ id: f.id, name: f.name, seconds: f.duration || 0 }));
   return turn(c, chat, zone, async ({ env }, rows) => {
     // Calls left open (not confirmed, or cut off): answered as not done, with what the owner says now.
     const open = openCalls(rows);
@@ -927,12 +985,12 @@ agent.post("/chats/:id/messages", async (c) => {
       const declined: ToolResult[] = actions.filter((a) => a.status === "declined").map((a) => ({ tool_use_id: a.id, content: "The owner did not confirm this. Nothing was made, spent or posted.", is_error: true }));
       last.content = { ...last.content, ...(actions.length && { actions }) };
       await saveRow(env, last);
-      await addRow(env, chat, rows, "user", toolResults(open, [...(last.content.results ?? []), ...declined], text));
+      await addRow(env, chat, rows, "user", { ...toolResults(open, [...(last.content.results ?? []), ...declined], text), ...(files.length && { files }) });
     } else {
-      await addRow(env, chat, rows, "user", { blocks: [{ type: "text", text }] });
+      await addRow(env, chat, rows, "user", { blocks: text ? [{ type: "text", text }] : [], ...(files.length && { files }) });
     }
     if (!chat.title) {
-      chat.title = text.replace(/\s+/g, " ").slice(0, 60);
+      chat.title = (text || files[0]?.name || "").replace(/\s+/g, " ").slice(0, 60);
       await env.DB.prepare("UPDATE agent_chats SET title=? WHERE id=?").bind(chat.title, chat.id).run();
     }
     return true;

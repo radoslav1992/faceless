@@ -3,7 +3,8 @@ import { Pause, Play } from "lucide-react";
 import { styledCaptions, type CaptionWord } from "../../shared/captions";
 import { overlayItems } from "../../shared/overlay";
 import { FRAME } from "../../shared/render";
-import { cutWords, keptDuration, toCutTime, toSourceTime, windowCuts, type KeepRange } from "../../shared/cuts";
+import { cutWords, keptDuration, snapCutTime, toCutTime, toSourceTime, windowCuts, type KeepRange } from "../../shared/cuts";
+import { graphicScenes } from "../../shared/graphics";
 import { clipWords } from "../../shared/speech";
 import { followLeft, trackX } from "../../shared/track";
 import { paneWindow, placedPanes, splitHeights, type Layout } from "../../shared/highlights";
@@ -76,6 +77,11 @@ export function ClipPreview({ spec, source, label = "Preview of the clip" }: { s
   const headline = spec.headline;
   const until = headline ? (headline.seconds > 0 ? Math.min(total, headline.seconds) : total) : 0;
   const titleItems = useMemo(() => (headline?.text.trim() ? overlayItems(headline.text, headline.look, W, H, { start: 0, end: until }) : null), [headline, until]);
+  // The explainer graphics where they are said, through the same cuts (as the render places them).
+  const graphics = spec.graphics;
+  const scenes = useMemo(() => (graphics?.items.length
+    ? graphicScenes(graphics, W, H, (t) => (t < start - 0.01 || t > start + length + 0.01 ? null : snapCutTime(Math.min(length, Math.max(0, t - start)), keep)), total)
+    : []), [graphics, start, length, keep, total]);
   const track = spec.tracked?.key === trackKey(spec) ? spec.tracked.track : null;
   const layout = spec.layout;
   useEffect(() => { loadCaptionFonts(); }, []);
@@ -102,10 +108,11 @@ export function ClipPreview({ spec, source, label = "Preview of the clip" }: { s
     ctx.fillRect(0, 0, c.width, c.height);
     ctx.setTransform(k, 0, 0, k, 0, 0);
     if (v.readyState >= 2) drawLayout(ctx, v, layout, track, t);
+    for (const scene of scenes) if (out >= scene.start && out < scene.end) drawItems(ctx, scene.items, out);
     if (captions) drawCaptions(ctx, W, H, out, captions);
     if (titleItems && out < until) drawItems(ctx, titleItems, out);
     if (bar.current) bar.current.style.width = `${Math.min(100, (out / Math.max(0.1, total)) * 100)}%`;
-  }), [ranges, keep, start, layout, track, captions, titleItems, until, total]);
+  }), [ranges, keep, start, layout, track, captions, titleItems, until, total, scenes]);
   const toggle = () => {
     const v = video.current;
     if (!v) return;

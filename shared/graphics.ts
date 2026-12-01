@@ -15,7 +15,8 @@ import { screenText, wrapLines } from "./overlay";
 
 export const GRAPHICS_MAX = 24, LIST_ITEMS_MAX = 4;
 const seconds = z.number().min(0).max(36000);
-const line = (max: number) => z.string().trim().min(1).max(max);
+/** A text of a graphic. One the owner emptied in the editor is no error: that graphic (or list item) is not drawn. */
+const line = (max: number) => z.string().trim().max(max);
 const span = { start: seconds, end: seconds };
 /** The title card: the hook in large letters over the footage washed in the colour, `accent` under it in the accent colour. */
 const titleGraphic = z.object({ kind: z.literal("title"), ...span, text: line(80), accent: z.string().trim().max(60).default("") });
@@ -134,7 +135,7 @@ function listItems(d: Draw, g: Extract<Graphic, { kind: "list" }>, from: number,
   const busX = cardX + cardW / 2 + 34 * d.u, rowLeft = busX + 30 * d.u, rowW = d.W * 0.95 - rowLeft, line = 5 * d.u;
   const shown = appear(from, to, { pop: 0.8 });
   out.push(...card(d, 2, cardX, cy, cardW, cardH, 30 * d.u, shown));
-  const head = block(upper(g.heading), 46 * d.u, cardW - 36 * d.u, 3, 22 * d.u);
+  const head = block(upper(g.heading) || "•", 46 * d.u, cardW - 36 * d.u, 3, 22 * d.u);
   head.lines.forEach((l, i) => out.push({ kind: "text", layer: 5, x: cardX, y: cy + (i - (head.lines.length - 1) / 2) * head.size * 1.2, text: l, font: FONT, size: head.size, fill: WHITE, anim: shown }));
   g.items.forEach((item, i) => {
     const y = cy - rowsH / 2 + i * (rowH + gap) + rowH / 2, anim = appear(at[i], to, { slide: -26 * d.u });
@@ -184,7 +185,10 @@ function termItems(d: Draw, g: Extract<Graphic, { kind: "term" }>, from: number,
 export function graphicScenes(graphics: Graphics, W: number, H: number, time: (source: number) => number | null, duration: number): CaptionInterval[] {
   const d: Draw = { W, H, u: W / 1080, color: graphics.color, dark: mix(graphics.color, "#06110e", 0.72), onColor: readableOn(graphics.color) };
   const out: CaptionInterval[] = [];
-  for (const g of graphics.items) {
+  for (const given of graphics.items) {
+    // Without its words there is nothing to show.
+    const g = given.kind === "list" ? { ...given, items: given.items.filter((i) => i.text.trim()) } : given;
+    if (g.kind === "list" ? !g.items.length : g.kind === "step" ? false : !g.text.trim()) continue;
     const a = time(g.start) ?? (time(g.end) !== null ? 0 : null), b = time(g.end) ?? (time(g.start) !== null ? duration : null);
     if (a === null || b === null) continue;
     const from = Math.max(0, a), to = Math.min(duration, b);

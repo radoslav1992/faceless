@@ -59,7 +59,8 @@ export type PendingAction = {
 export type Step = { tool: string; ok: boolean };
 /** A chat's messages as the app shows them. */
 export type ChatItem =
-  | { kind: "user"; id: string; text: string }
+  /** `files`: the videos the owner attached to the message. */
+  | { kind: "user"; id: string; text: string; files?: { id: string; name: string }[] }
   | { kind: "assistant"; id: string; text: string; steps: Step[]; cards: Card[]; actions: PendingAction[] };
 /** What a turn sends while it works (server-sent events: one JSON object per `data:` line). */
 export type TurnEvent =

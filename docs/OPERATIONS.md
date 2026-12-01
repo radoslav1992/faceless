@@ -119,6 +119,13 @@ under `/api/admin` answers 404 to anyone else.
   a fourth scene's, cost as usual. Product ads are left out (their shots use the expensive film models). The site
   pays the provider for a free redo: a picture is a few cents, a film shot about $0.40, so at most about $1.30 a
   video. `FREE_REDO_SCENES` in `shared/formats.ts` changes the three.
+- **Editing a customer's own video**: on **Clips**, a video of up to three minutes that was listened to can be made
+  into one clip whole ("The whole video"), and any clip can get **Explainer graphics**: a title card, labels on
+  numbered points, lists that build up and key terms, planned from what is said (the writer model, free) and shown
+  where it is said, in a colour the customer picks. Every graphic can be changed in the clip's editor. In the
+  **Assistant** a video is attached with the paperclip and edited by asking; the clip still costs 1 credit per
+  started minute and is confirmed first. The graphics are templates drawn by the renderer, not hand-made motion
+  design: no custom icons or illustrations.
 - **Translate**: a made video's page has **Translate**: choose up to five languages, read each translation and its
   price (translating is free, 30 an hour), then make them. Each is a new video with the same pictures and the words
   said again by the same voice, for the price of the voice alone (1 credit per started 30 seconds); the site pays

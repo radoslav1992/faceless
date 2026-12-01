@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowUp, Check, CircleAlert, Coins, ExternalLink, Pencil, Plus, Sparkles, Trash2, Wand2, X } from "lucide-react";
+import { ArrowUp, Check, CircleAlert, Coins, ExternalLink, Film, Paperclip, Pencil, Plus, Sparkles, Trash2, Wand2, X } from "lucide-react";
 import { ApiError, api, del, errorText, fileUrl, post, put, seconds, useApi, usePoll, when } from "../lib";
 import { Modal, Spinner, Switch, useToast } from "../ui";
+import { ACCEPT, FileButton, useUploads } from "./pickers";
 import { t } from "../../shared/i18n";
 import { creditsLabel } from "../../shared/credits";
 import {
@@ -30,11 +31,11 @@ const STEPS: Record<string, string> = {
   get_video: "Checking the video", list_videos: "Looking at your videos", list_video_types: "Looking at the video types", get_account: "Checking your credits",
   load_skill: "Loading a skill", list_series: "Looking at your series", set_series_status: "Updating the series", list_long_videos: "Looking at your long videos",
   import_video: "Importing the video", find_clips: "Finding clips", get_long_video: "Reading the long video", make_clip: "Cutting the clip",
-  animate_video: "Bringing the scenes to life", suggest_replies: "Offering answers",
+  animate_video: "Bringing the scenes to life", suggest_replies: "Offering answers", prepare_video: "Checking and listening to the video",
 };
 const stepLabel = (tool: string) => STEPS[tool] ?? "Working";
 /** The steps that take a while, said while they run. */
-const SLOW: Record<string, string> = { write_draft: "this takes a minute or two", find_clips: "this can take a few minutes", import_video: "this can take a few minutes" };
+const SLOW: Record<string, string> = { write_draft: "this takes a minute or two", find_clips: "this can take a few minutes", import_video: "this can take a few minutes", prepare_video: "this can take a minute" };
 /** What a confirmation is for, in words. */
 const ACTIONS: Record<string, string> = { make_video: "Make the video", make_clip: "Cut the clip", find_clips: "Transcribe the video to find clips in it", publish_video: "Post the video", animate_video: "Bring the scenes to life" };
 /** The browser's time zone: the times the owner names are read in it. */
@@ -288,9 +289,13 @@ export function Agent() {
     }
   }, [chats, toast]);
 
+  // Videos attached to the next message: uploaded as the owner's files (as on the Clips page), sent by their ids.
+  const uploads = useUploads({ only: "video" });
+  const attached = uploads.items.filter((u) => u.asset && u.status !== "failed");
+  const uploading = uploads.items.some((u) => u.status === "queued" || u.status === "uploading");
   const send = async (words: string) => {
-    const said = words.trim();
-    if (!said || busy) return;
+    const said = words.trim(), files = attached.map((u) => ({ id: u.asset!.id, name: u.name }));
+    if ((!said && !files.length) || busy || uploading) return;
     setText("");
     try {
       let chatId = chat?.id ?? id;
@@ -299,9 +304,11 @@ export function Agent() {
         started.current = chatId;
         navigate(`/app/assistant/${chatId}`, { replace: true });
       }
-      const taken = await turn(chatId, "messages", { text: said, zone: zone() }, [...(chat?.id === chatId ? chat.items : []), { kind: "user", id: `new-${Date.now()}`, text: said }]);
-      // Not taken (the assistant was still working): the words go back in the box.
+      const taken = await turn(chatId, "messages", { text: said, zone: zone(), ...(files.length && { attachments: files.map((f) => f.id) }) },
+        [...(chat?.id === chatId ? chat.items : []), { kind: "user", id: `new-${Date.now()}`, text: said, ...(files.length && { files }) }]);
+      // Not taken (the assistant was still working): the words go back in the box, and the videos stay attached.
       if (!taken) setText((now) => now || said);
+      else for (const u of uploads.items) uploads.dismiss(u.key);
     } catch (e) {
       toast(errorText(e), "bad");
       setText(said);
@@ -354,7 +361,14 @@ export function Agent() {
           </div>
         )}
         {items.map((item) => (item.kind === "user"
-          ? <div key={item.id} className="agent-msg user"><div className="agent-bubble" translate="no">{item.text}</div></div>
+          ? (
+            <div key={item.id} className="agent-msg user">
+              <div className="agent-bubble">
+                {item.files?.map((f) => <span key={f.id} className="agent-file"><Film size={14} aria-hidden="true" /> <span translate="no">{f.name}</span></span>)}
+                {item.text && <span translate="no">{item.text}</span>}
+              </div>
+            </div>
+          )
           : (
             <div key={item.id} className="agent-msg assistant">
               {item.text && <Words text={item.text} />}
@@ -384,13 +398,25 @@ export function Agent() {
         {!live && chat?.busy && <div className="agent-msg assistant"><Working label="Still working on your last message" /></div>}
       </div>
 
+      {uploads.items.length > 0 && (
+        <ul className="agent-attachments list-plain" aria-label="Attached videos">
+          {uploads.items.map((u) => (
+            <li key={u.key} className={`agent-file${u.status === "failed" ? " bad" : ""}`}>
+              <Film size={14} aria-hidden="true" /> <span translate="no" className="agent-file-name">{u.name}</span>
+              <span className="muted small">{u.status === "failed" ? u.error || "Failed" : u.status === "queued" || u.status === "uploading" ? `${Math.round(u.progress * 100)}%` : "Attached"}</span>
+              <button type="button" className="btn ghost sm" onClick={() => uploads.dismiss(u.key)} aria-label="Remove this video"><X size={13} aria-hidden="true" /></button>
+            </li>
+          ))}
+        </ul>
+      )}
       <form className="agent-composer" onSubmit={(e) => { e.preventDefault(); void send(text); }}>
+        <FileButton accept={ACCEPT.video} className="btn icon" label={<span className="sr-only">Attach a video</span>} icon={<Paperclip size={18} aria-hidden="true" />} disabled={uploads.items.length >= 3} onFiles={(files) => uploads.add(files.slice(0, 3 - uploads.items.length))} />
         <textarea
           className="input" rows={2} maxLength={AGENT_MESSAGE_MAX} value={text} placeholder={t(busy ? "The assistant is working. You can write your next message meanwhile" : chat?.waiting ? "Confirm above, or say what to change" : "Describe the video you want, or ask for media")}
           onChange={(e) => setText(e.target.value)} aria-label="Message"
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(text); } }}
         />
-        <button type="submit" className="btn primary icon" disabled={busy || !text.trim()} aria-label="Send">{busy ? <span className="spinner" aria-hidden="true" /> : <ArrowUp size={18} aria-hidden="true" />}</button>
+        <button type="submit" className="btn primary icon" disabled={busy || uploading || (!text.trim() && !attached.length)} aria-label="Send">{busy ? <span className="spinner" aria-hidden="true" /> : <ArrowUp size={18} aria-hidden="true" />}</button>
       </form>
       <div ref={end} />
       {skills && <Skills onClose={() => setSkills(false)} />}

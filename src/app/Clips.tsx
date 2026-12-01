@@ -12,8 +12,10 @@ import { MadeForKids, PlatformBadge, VideoCard, making } from "./video-ui";
 import { specSchema, type HighlightSpec } from "../../shared/formats";
 import { creditsLabel, highlightCredits } from "../../shared/credits";
 import {
-  defaultClipOptions, layoutChoices, MOMENT_COUNTS, momentLengthIds, momentLengths, momentSpec, type ClipOptions, type Moment, type MomentLength,
+  defaultClipOptions, HIGHLIGHT_MAX_SECONDS, HIGHLIGHT_MIN_SECONDS, layoutChoices, MOMENT_COUNTS, momentLengthIds, momentLengths, momentSpec, type ClipOptions, type Moment, type MomentLength,
 } from "../../shared/highlights";
+import { DEFAULT_GRAPHICS_COLOR } from "../../shared/graphics";
+import { planGraphics } from "./GraphicsEditor";
 import { planById } from "../../shared/plans";
 import { comingSoon } from "../../shared/social";
 import { SPEECH_MAX_SECONDS } from "../../shared/speech";
@@ -199,20 +201,30 @@ export function SourcePage() {
   const [chosen, setChosen] = useState<Set<string>>(new Set());
   const [focus, setFocus] = useState<string | null>(null);
   const [options, setOptions] = useState<ClipOptions>(defaultClipOptions);
+  // Explainer graphics (shared/graphics.ts): planned from what is said when each clip is made, in this colour.
+  const [withGraphics, setWithGraphics] = useState(false);
+  const [color, setColor] = useState(DEFAULT_GRAPHICS_COLOR);
   const [made, setMade] = useState<Record<string, Made>>({});
   const [scheduling, setScheduling] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const keys = useRef(new Map<string, string>());
-  const seen = useRef<number | null>(null);
-  const moments = useMemo(() => source?.moments || [], [source?.moments]);
-  // New moments: all chosen, the best one previewed.
+  const seen = useRef<string | null>(null);
+  // A video of up to three minutes that was listened to can also be edited whole: the first "moment" of the list.
+  const whole = useMemo<Moment | null>(() => (source && source.speech === "found" && source.duration >= HIGHLIGHT_MIN_SECONDS && source.duration <= HIGHLIGHT_MAX_SECONDS
+    ? { title: source.name.replace(/\.[A-Za-z0-9]{2,4}$/, "").slice(0, 100), why: "", caption: "", hashtags: [], start: 0, end: Math.floor(source.duration * 100) / 100, text: "", score: 0, scores: { hook: 1, payoff: 1, clarity: 1, energy: 1 } }
+    : null), [source]);
+  const wholeKey = whole ? momentKey(whole) : null;
+  const moments = useMemo(() => [...(whole ? [whole] : []), ...(source?.moments || [])], [source?.moments, whole]);
+  // New moments: all chosen (the whole video only when it is all there is), the best one previewed.
   useEffect(() => {
-    if (!source || source.momentsAt === seen.current) return;
-    seen.current = source.momentsAt;
-    setChosen(new Set(moments.map(momentKey)));
-    setFocus(moments[0] ? momentKey(moments[0]) : null);
+    const stamp = source ? `${source.momentsAt}:${wholeKey}` : null;
+    if (!source || stamp === seen.current) return;
+    seen.current = stamp;
+    const found = moments.filter((m) => momentKey(m) !== wholeKey);
+    setChosen(new Set((found.length ? found : moments).map(momentKey)));
+    setFocus((found[0] ?? moments[0]) ? momentKey(found[0] ?? moments[0]) : null);
     setMade({});
-  }, [source, moments]);
+  }, [source, moments, wholeKey]);
   const waiting = !!source && (source.status === "checking" || source.speech === "pending" || !!source.wanted);
   usePoll(() => { void reload(); }, 4000, waiting || clips.some(making));
   const focused = moments.find((m) => momentKey(m) === focus) || null;
@@ -254,7 +266,12 @@ export function SourcePage() {
       keys.current.set(k, key);
       setMade((all) => ({ ...all, [k]: { state: "making" } }));
       try {
-        const spec = specSchema.parse(momentSpec(source.id, m, options));
+        let spec = specSchema.parse(momentSpec(source.id, m, options));
+        if (withGraphics) {
+          // Planned from what is said in this moment; its title card takes the plain hook title's place.
+          const planned = await planGraphics(source.id, m.start, m.end);
+          if (planned.items.length) spec = specSchema.parse({ ...spec, graphics: { ...planned, color }, ...(planned.items.some((g) => g.kind === "title") && { headline: null }) });
+        }
         const r = await post<{ id: string }>("/videos", { spec, idempotencyKey: key });
         setMade((all) => ({ ...all, [k]: { state: "made", id: r.id } }));
         ok++;
@@ -337,21 +354,29 @@ export function SourcePage() {
           {moments.length > 0 && (
             <section className="stack" aria-labelledby="moments-title" style={{ gap: 10 }}>
               <h2 id="moments-title" style={{ fontSize: 20 }}>Moments <span className="muted small">best first</span></h2>
-              <p className="muted small">
-                The virality score (10–99) is our AI's estimate of how well a moment works as a short on its own: its hook, payoff, how well it
-                stands alone and its energy, plus the laughter or applause heard in it. It is not a promise of views.
-              </p>
+              {moments.length > (whole ? 1 : 0) && (
+                <p className="muted small">
+                  The virality score (10–99) is our AI's estimate of how well a moment works as a short on its own: its hook, payoff, how well it
+                  stands alone and its energy, plus the laughter or applause heard in it. It is not a promise of views.
+                </p>
+              )}
               <ol className="moments list-plain">
                 {moments.map((m) => {
                   const k = momentKey(m), state = made[k];
                   return (
                     <li key={k} className={`moment${focus === k ? " on" : ""}`}>
-                      <span className={`score-badge ${scoreTone(m.score)}`} title={`Virality score · ${scoreLine(m.scores, m.reactions)}`} aria-label={`Virality score ${m.score} of 99`}>{m.score}</span>
+                      {k === wholeKey
+                        ? <span className="score-badge whole" aria-hidden="true"><Film size={16} /></span>
+                        : <span className={`score-badge ${scoreTone(m.score)}`} title={`Virality score · ${scoreLine(m.scores, m.reactions)}`} aria-label={`Virality score ${m.score} of 99`}>{m.score}</span>}
                       <div className="moment-body">
-                        <strong>{m.title}</strong>
-                        <span className="muted small">{length(m.start)} – {length(m.end)} · {Math.round(m.end - m.start)} s · {scoreLine(m.scores, m.reactions)}</span>
-                        {m.why && <p className="small">{m.why}</p>}
-                        <p className="moment-text small">“{m.text}”</p>
+                        <strong>{k === wholeKey ? "The whole video" : m.title}</strong>
+                        {k === wholeKey
+                          ? <><span className="muted small">{Math.round(m.end - m.start)} s</span><p className="small">Edited as it is, from start to end: reframed, captioned, its pauses cut. Turn on explainer graphics below for an edit like an editor's.</p></>
+                          : <>
+                            <span className="muted small">{length(m.start)} – {length(m.end)} · {Math.round(m.end - m.start)} s · {scoreLine(m.scores, m.reactions)}</span>
+                            {m.why && <p className="small">{m.why}</p>}
+                            <p className="moment-text small">“{m.text}”</p>
+                          </>}
                         <div className="row wrap" style={{ gap: 6 }}>
                           <button type="button" className="btn sm" aria-pressed={focus === k} onClick={() => setFocus(k)}><Play size={14} aria-hidden="true" />Preview</button>
                           <label className="check small" style={{ alignItems: "center" }}>
@@ -380,6 +405,14 @@ export function SourcePage() {
               <Option title="Hook title" about="The moment's title on screen for the first seconds." checked={options.title} onChange={(title) => set({ title })} />
               <Option title="Remove pauses" about="Long silences are cut out, picture and sound alike." checked={options.cuts} onChange={(cuts) => set({ cuts })} />
               {options.cuts && <Option title="Filler words too" about="Um, uh and erm go as well." checked={options.fillers} onChange={(fillers) => set({ fillers })} />}
+              <Option title="Explainer graphics" about="A title card, labels on numbered points, lists that build up and key terms, planned from what is said and shown where it is said. You can change them in the clip afterwards."
+                checked={withGraphics} onChange={setWithGraphics} />
+              {withGraphics && (
+                <label className="row small" style={{ gap: 8, alignItems: "center" }}>Their colour
+                  <input type="color" value={color} onChange={(e) => setColor(e.target.value)} aria-label="The graphics' colour" />
+                  <span className="muted">Your brand's colour works best. Planning takes a few seconds per clip.</span>
+                </label>
+              )}
               <CreditBlockNotice block={makeBlock} />
               <div className="row wrap between" style={{ gap: 12 }}>
                 <span className="cost">{picked.length} clip{picked.length === 1 ? "" : "s"} · {creditsLabel(cost)}</span>

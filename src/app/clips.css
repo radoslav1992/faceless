@@ -64,3 +64,8 @@
   .clips-preview, .clip-editor-preview { position: static; max-width: 320px; width: 100%; margin: 0 auto; order: -1; }
 }
 @media (max-width: 560px) { .find-grid { grid-template-columns: 1fr; } .moment { grid-template-columns: 1fr; } }
+
+/* A clip's explainer graphics in the editor: one block per graphic. */
+.graphic-row { padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+input[type="color"] { width: 44px; height: 32px; padding: 2px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--surface); cursor: pointer; }
+.score-badge.whole { background: var(--brand-soft); color: var(--brand-ink); border: 1px solid var(--brand-line); display: grid; place-items: center; }
