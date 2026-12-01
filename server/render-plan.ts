@@ -7,7 +7,8 @@ import { FPS, storySegments, storyTiming, type StoryScene } from "../shared/stor
 import { FRAME, type ComposePayload, type ComposeSegment } from "../shared/render";
 import { playedSounds, presenterCurrent, showsPresenter, trackKey, type HighlightSpec, type Spec, type StorySpec } from "../shared/formats";
 import { MAX_SOUNDS, SCENE_SOUND_TAIL, SOUND_MAX_SECONDS, WHOOSH_LEAD, WHOOSH_MAX_SECONDS } from "../shared/sounds";
-import { cutWords, keptDuration, windowCuts } from "../shared/cuts";
+import { cutWords, keptDuration, snapCutTime, windowCuts } from "../shared/cuts";
+import { graphicScenes } from "../shared/graphics";
 import { clipWords } from "../shared/speech";
 import { trackWindow } from "../shared/track";
 import { paneWindow, placedPanes, splitHeights } from "../shared/highlights";
@@ -233,6 +234,11 @@ function planHighlight(spec: HighlightSpec, ctx: PlanContext): Plan {
   // Captions only from the transcript's real word timings, cut like the picture.
   const spoken = cutWords(clipWords(words, start, window, 0), keep);
   let ass = spec.captions.enabled && spoken.length ? captionAss(styledCaptions(spoken, spec.captions.style, spec.captions.position)) : emptyAss(W, H);
+  // Explainer graphics, each where it is said: the source's clock through the same cuts, under the captions.
+  if (spec.graphics?.items.length) {
+    const time = (t: number) => (t < start - 0.01 || t > start + window + 0.01 ? null : snapCutTime(Math.min(window, Math.max(0, t - start)), keep));
+    for (const scene of graphicScenes(spec.graphics, W, H, time, d)) ass = withItems(ass, scene.items, scene.start, scene.end);
+  }
   const headline = spec.headline;
   const until = headline ? (headline.seconds > 0 ? Math.min(d, headline.seconds) : d) : 0;
   if (headline) ass = text(ass, headline.text, headline.look, 0, until);

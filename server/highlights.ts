@@ -15,6 +15,8 @@ import {
   type Scores,
 } from "../shared/highlights";
 import { creditsLabel, speechCredits } from "../shared/credits";
+import { planGraphics, GRAPHICS_MIN_WORDS } from "./graphics";
+import type { Graphics } from "../shared/graphics";
 import type { CaptionWord } from "../shared/captions";
 import type { SoundEvent } from "../shared/speech";
 
@@ -265,6 +267,53 @@ export async function momentsAfterSpeech(env: Env, assetId: string) {
   await env.DB.prepare("UPDATE media_assets SET meta=json_set(json_remove(meta,'$.wanted'),'$.momentsError',?),updated_at=? WHERE id=?").bind(error, now(), assetId).run();
 }
 
+/**
+ * Explainer graphics for seconds `start` to `end` of one of the owner's videos (shared/graphics.ts), planned from
+ * what is said there: free, 40 an hour. The video's speech must be known (finding clips in it listens to it).
+ */
+export async function sourceGraphics(env: Env, userId: string, sourceId: string, start: number, end: number): Promise<Graphics> {
+  if ((await hit(env, "graphics", 3600, userId)) > 40) throw new HTTPException(429, { message: "That's a lot of graphics for one hour. Try again later." });
+  const a = await ownedSource(env, userId, sourceId);
+  const stored = (await env.DB.prepare("SELECT meta FROM media_assets WHERE id=?").bind(a.id).first<{ meta: string }>())?.meta ?? null;
+  const heard = storedTranscript(stored, start, end);
+  if (!heard) throw new HTTPException(409, { message: "Graphics are planned from what is said: find clips in this video first, so it is listened to." });
+  if (heard.words.length < GRAPHICS_MIN_WORDS) throw new HTTPException(400, { message: "Too little is said in this part for graphics." });
+  const graphics = await planGraphics(env, heard.words, start, end);
+  if (!graphics) throw new HTTPException(503, { message: "We couldn't plan the graphics right now. Please try again in a minute." });
+  return graphics;
+}
+highlights.post("/sources/:id/graphics", async (c) => {
+  const d = z.object({ start: z.number().min(0), end: z.number().min(0) }).refine((x) => x.end - x.start >= HIGHLIGHT_MIN_SECONDS && x.end - x.start <= HIGHLIGHT_MAX_SECONDS + 0.5, "Give a part of 5 seconds to 3 minutes.").parse(await c.req.json());
+  return c.json({ graphics: await sourceGraphics(c.env, c.get("user").id, c.req.param("id"), d.start, d.end) });
+});
+/**
+ * Starts listening to one of the owner's videos (its speech is what clips, captions and graphics are made from)
+ * without searching it for moments: free up to 10 minutes. Says where it stands: "found", "pending", "none" (nobody
+ * speaks), or null with `transcribeCredits` when it is long and finding clips must pay for it.
+ */
+export async function listenTo(env: Env, user: DbUser, sourceId: string) {
+  const a = await ownedSource(env, user.id, sourceId);
+  const view = () => sourceView(a);
+  if (a.status !== "ready") return { ...view(), speech: null as null };
+  const meta = json<any>(a.meta, {}), speech = speechView(a).speech;
+  if (meta.hasAudio === false) return { ...view(), speech: "none" as const };
+  if (speech === "found" || speech === "pending" || speech === "none") return { ...view(), speech };
+  if (!mayHaveSpeech(a, meta.hasAudio)) return { ...view(), speech: null as null };
+  if (!mediaEnabled(env) || !env.CONTENT || !env.ELEVENLABS_API_KEY?.trim()) throw new HTTPException(503, { message: "Finding speech isn't available right now. Please try again later." });
+  if ((await hit(env, "speech", 3600, user.id)) > 10) throw tooMany("That's a lot of videos to listen to for one hour. Try again later.");
+  const stored = (await env.DB.prepare("SELECT meta FROM media_assets WHERE id=?").bind(a.id).first<{ meta: string }>())?.meta;
+  const full = json<any>(stored, {});
+  const next = await claimSpeech(env, user.id, full, a.duration);
+  if (!next) throw tooMany("You've used today's free speech finding (20 files or 30 minutes of video). Try again tomorrow.");
+  await env.DB.prepare("UPDATE media_assets SET meta=?,updated_at=? WHERE id=?").bind(JSON.stringify(next), now(), a.id).run();
+  try {
+    await env.CONTENT.create({ id: `speech-${a.id}-${now()}`, params: { inspectId: a.id } });
+  } catch {
+    await env.DB.prepare("UPDATE media_assets SET meta=? WHERE id=?").bind(JSON.stringify({ ...full, speech: { status: "failed", at: now() } }), a.id).run();
+    throw new HTTPException(503, { message: "Finding speech isn't available right now. Please try again later." });
+  }
+  return { ...view(), speech: "pending" as const };
+}
 highlights.get("/sources", async (c) => {
   const rows = (await c.env.DB.prepare(
     `SELECT ${SOURCE_FIELDS} FROM media_assets a WHERE a.user_id=? AND a.kind='upload' AND a.mime LIKE 'video/%' AND a.status<>'uploading' ORDER BY a.created_at DESC LIMIT 100`,
@@ -291,7 +340,7 @@ highlights.post("/sources/:id/find", async (c) => {
   return c.json(body, status);
 });
 export const findSchema = momentRequestSchema.extend({ idempotencyKey: z.uuid(), credits: z.number().int().min(0).default(0) });
-const tooMany = (message: string) => new HTTPException(429, { message });
+function tooMany(message: string) { return new HTTPException(429, { message }); }
 /**
  * Finds clips in one of the owner's videos (the app's page, the REST API and the MCP server): at once when its speech
  * is known (200); otherwise its speech is found first — free up to 10 minutes, else for `credits`, the price the person

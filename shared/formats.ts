@@ -6,6 +6,7 @@ import { presenterScene, presenterSchema } from "./presenter";
 import { defaultLook, textLookSchema } from "./overlay";
 import { videoKinds } from "./templates";
 import { HIGHLIGHT_MAX_SECONDS, HIGHLIGHT_MIN_SECONDS, layoutSchema } from "./highlights";
+import { graphicsSchema } from "./graphics";
 import { LONG_VIDEO_SECONDS } from "./speech";
 import { trackSchema } from "./track";
 import { SOUND_VOLUME } from "./sounds";
@@ -167,6 +168,8 @@ export const highlightSpec = z.object({
   }).default({ enabled: true, style: "bold", position: "bottom" }),
   /** The hook title over the first seconds (or the whole clip). */
   headline: headlineSchema.nullable().default(null),
+  /** Explainer graphics over the talk (shared/graphics.ts): a title card, step labels, lists and key terms, on the source's clock. */
+  graphics: graphicsSchema.nullable().default(null),
   music: musicSchema,
   /** What the writer said of the moment when it was found (shown with the clip; never rendered). */
   moment: z.object({ score: z.number().int().min(0).max(99), why: z.string().trim().max(200).default("") }).nullable().default(null),

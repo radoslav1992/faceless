@@ -88,6 +88,20 @@ export function toCutTime(t: number, keep: KeepRange[] | null) {
   }
   return null;
 }
+/**
+ * Source time → time in the cut clip, for something that is shown rather than said (a graphic): a moment inside a
+ * part that was cut out moves to where the clip goes on, and one after the last part to the clip's end.
+ */
+export function snapCutTime(t: number, keep: KeepRange[] | null) {
+  if (!keep) return t;
+  let offset = 0;
+  for (const [a, b] of keep) {
+    if (t < a) return offset;
+    if (t <= b) return offset + (t - a);
+    offset += b - a;
+  }
+  return offset;
+}
 /** Time in the cut clip → source time (for seeking the video element in the preview). */
 export function toSourceTime(t: number, keep: KeepRange[] | null) {
   if (!keep) return t;

@@ -3,6 +3,9 @@ import worker from "../server/index";
 import { ContentGeneration } from "../server/content-workflow";
 import { acceptMoments, findMoments, MOMENT_SEARCHES_PER_DAY, reactionsIn, sentencesOf, transcriptParts } from "../server/highlights";
 import { planRender } from "../server/render-plan";
+import { acceptGraphics, numberedTranscript } from "../server/graphics";
+import { callTool } from "../server/api";
+import { graphicScenes, graphicsSchema } from "../shared/graphics";
 import { take } from "../server/security";
 import { SCRIBE_URL } from "../server/speech";
 import { DAY } from "../server/types";
@@ -565,5 +568,131 @@ describe("making clips", () => {
     sqlite.prepare("INSERT INTO media_assets(id,user_id,kind,name,object_key,mime,bytes,duration,status,created_at,updated_at) VALUES (?,?,'upload','Theirs',?,'video/mp4',10,600,'ready',1,1)")
       .run(theirs, someone.id, `media/${someone.id}/${theirs}.mp4`);
     expect((await make(momentSpec(theirs, MOMENT, defaultClipOptions))).status).toBe(400);
+  });
+});
+
+describe("explainer graphics", () => {
+  // A talk of five sentences of eight words (3.3 s each): words 0–7, 8–15, 16–23, 24–31, 32–39.
+  const words = transcript(5);
+  const plan = {
+    title: { text: "Things the bank", accent: "never tells you." },
+    steps: [{ n: 1, label: "Step", from: 8, to: 23 }, { n: 2, label: "Step", from: 24, to: 39 }, { n: 3, label: "Step", from: 90, to: 99 }],
+    lists: [
+      { heading: "Costs", full: false, from: 16, to: 23, items: [{ text: "Fees", at: 17 }, { text: "Insurance", at: 20 }, { text: "", at: 21 }, { text: "Nowhere", at: 400 }] },
+      { heading: "Alone", full: false, from: 24, to: 26, items: [{ text: "One thing", at: 25 }] },
+    ],
+    terms: [
+      { text: "APR", note: "the real price", full: true, from: 9, to: 15 },
+      // Said while the first term is still up: left out.
+      { text: "Rate", note: "", full: true, from: 12, to: 15 },
+      { text: "Early repayment", note: "check the fee", full: true, from: 33, to: 39 },
+    ],
+  };
+
+  it("are planned from the transcript's numbered words, and only what fits is kept", () => {
+    expect(numberedTranscript(words.slice(0, 10))).toBe("[0] Start0 [1] word1 [2] word2 [3] word3 [4] word4 [5] word5 [6] word6 [7] end0.\n[8] Start1 [9] word1");
+    const graphics = acceptGraphics(plan, words, 0, 16.5);
+    expect(graphics.map((g) => g.kind)).toEqual(["title", "step", "term", "list", "step", "term"]);
+    const [title, step1, term, list, step2, last] = graphics as any[];
+    // The title card over the first sentence; its texts as printed (no full stop).
+    expect(title).toMatchObject({ start: 0, text: "Things the bank", accent: "never tells you" });
+    expect(title.end).toBeGreaterThanOrEqual(2.4);
+    expect(title.end).toBeLessThanOrEqual(3.8);
+    // A step from its first word until the next step begins; one over words that are not there is left out.
+    expect(step1).toMatchObject({ n: 1, label: "Step" });
+    expect(step1.end).toBeCloseTo(step2.start, 1);
+    // A term comes in just before its word and stays through the sentence; only the first asked for is full-screen.
+    expect(term).toMatchObject({ text: "APR", note: "the real price", full: true });
+    expect(term.start).toBeCloseTo(words[9].start - 0.15, 2);
+    expect(last).toMatchObject({ text: "Early repayment", full: false });
+    // A list keeps the items that are said, each at its word; a list of one thing is no list.
+    expect(list.items).toEqual([{ text: "Fees", at: round(words[17].start - 0.1) }, { text: "Insurance", at: round(words[20].start - 0.1) }]);
+    expect(list.start).toBeGreaterThanOrEqual(term.end);
+    // Nothing usable is no graphics, never an error.
+    expect(acceptGraphics(null, words, 0, 16.5)).toEqual([]);
+    expect(acceptGraphics({ title: { text: "" }, lists: "x", terms: [{ text: "A", from: 3, to: 2 }] }, words, 0, 16.5)).toEqual([]);
+  });
+
+  it("are drawn where they are said, through the cuts, under the captions, and only inside the clip", () => {
+    const id = crypto.randomUUID();
+    // Speech from 30 s; a pause of 5 s between 50 and 55 s is cut out of the clip.
+    const said = [...transcript(6, 30), ...transcript(4, 55)];
+    const ctx = { media: { [id]: { key: "media/u/v.mp4", kind: "video" as const, duration: 3600, width: 1920, height: 1080, words: said } }, watermark: "" };
+    const graphics = graphicsSchema.parse({ color: "#12a37f", items: [
+      { kind: "title", start: 30, end: 33, text: "Things the bank", accent: "never tells you" },
+      { kind: "step", start: 34, end: 49, n: 1, label: "Step" },
+      // Starts in the pause that is cut out: it comes in where the clip goes on.
+      { kind: "list", start: 52, end: 60, heading: "Costs", items: [{ text: "Fees", at: 56 }, { text: "Insurance", at: 58 }] },
+      // After the clip's end, and before its start: not in this clip.
+      { kind: "term", start: 70, end: 74, text: "Later", note: "" },
+      { kind: "term", start: 10, end: 14, text: "Earlier", note: "" },
+    ] });
+    const spec = { ...clipSpec(id, {}, { start: 30, end: 66 }), graphics };
+    const { ass } = planRender(spec, ctx).compose;
+    const events = (text: string) => ass.split("\n").filter((l) => l.startsWith("Dialogue:") && l.endsWith(text));
+    const seconds = (stamp: string) => { const [h, m, s] = stamp.split(":").map(Number); return h * 3600 + m * 60 + s; };
+    const begins = (text: string) => Math.min(...events(text).map((l) => seconds(l.split(",")[1])));
+    expect(events("THINGS THE BANK").length).toBeGreaterThan(0);
+    expect(events("NEVER TELLS YOU").length).toBeGreaterThan(0);
+    expect(events("STEP").length).toBeGreaterThan(0);
+    expect(events("Later")).toEqual([]);
+    expect(events("LATER")).toEqual([]);
+    expect(events("EARLIER")).toEqual([]);
+    // The list: 52 s is 22 s into the moment, inside the pause cut at about 19.3–25 s, so it starts where speech resumes.
+    const keep = planRender(spec, ctx).compose.segments[0].keep!;
+    const resumed = keep.find(([a]) => a > 20)!;
+    const before = keep.filter(([, b]) => b <= resumed[0]).reduce((n, [a, b]) => n + (b - a), 0);
+    expect(begins("COSTS")).toBeCloseTo(before, 1);
+    expect(events("Fees").length).toBeGreaterThan(0);
+    // The graphics sit under the captions (layers from 10), except the step label at the top.
+    const layer = (text: string) => Math.max(...events(text).map((l) => Number(l.slice(10).split(",")[0])));
+    expect(layer("THINGS THE BANK")).toBeLessThan(10);
+    expect(layer("COSTS")).toBeLessThan(10);
+    // Changing them is a visual change (the clip is made again), free like any edit of a clip.
+    expect(visualPart(spec)).not.toBe(visualPart({ ...spec, graphics: null }));
+    expect(specCredits({ ...spec, graphics: null }, false, undefined, spec)).toBe(0);
+    // The same scenes for the preview: on the output's clock, none outside the clip.
+    const scenes = graphicScenes(graphics, 1080, 1920, (t) => (t < 30 || t > 66 ? null : t - 30), 36);
+    expect(scenes.map((s) => [s.start, s.end])).toEqual([[0, 3], [4, 19], [22, 30]]);
+    // A list's items come in as they are said: each fades in from its own moment.
+    const comesIn = (text: string) => (scenes[2].items.find((i) => i.kind === "text" && i.text === text) as any).anim[0].t;
+    expect([comesIn("Fees"), comesIn("Insurance")]).toEqual([26, 28]);
+  });
+
+  it("are planned for a part of the owner's video, and for a clip of the whole video on request", async () => {
+    const { env, sqlite, user, source } = await setup();
+    const id = source(16.5, words);
+    const seen = ai(env, () => plan);
+    const planned = await call(worker, env, "POST", `/api/highlights/sources/${id}/graphics`, { start: 0, end: 16.5 }, user.cookie);
+    expect(planned.status).toBe(200);
+    expect(planned.data.graphics.color).toBe("#12a37f");
+    expect(planned.data.graphics.items.map((g: any) => g.kind)).toEqual(["title", "step", "term", "list", "step", "term"]);
+    expect(seen[0].instructions).toContain("Use only what the speaker says");
+    expect(seen[0].transcript).toContain("[8] Start1");
+    // A video nobody listened to yet has nothing to plan from; someone else's is not found; a part needs words.
+    const silent = source(60);
+    expect((await call(worker, env, "POST", `/api/highlights/sources/${silent}/graphics`, { start: 0, end: 30 }, user.cookie)).status).toBe(409);
+    const other = signedIn(sqlite);
+    expect((await call(worker, env, "POST", `/api/highlights/sources/${id}/graphics`, { start: 0, end: 16.5 }, other.cookie)).status).toBe(404);
+    expect((await call(worker, env, "POST", `/api/highlights/sources/${id}/graphics`, { start: 0, end: 2 }, user.cookie)).status).toBe(400);
+    // The whole video as one clip with graphics (the API, the MCP server and the assistant): the title card takes the hook title's place.
+    const owner = sqlite.prepare("SELECT * FROM users WHERE id=?").get(user.id) as any;
+    const made: any = await callTool(env, owner, "make_clip", { source: id, whole: true, graphics: true, color: "#ff5500" });
+    const spec = JSON.parse((sqlite.prepare("SELECT spec FROM videos WHERE id=?").get(made.id) as any).spec);
+    expect(spec.source).toMatchObject({ assetId: id, start: 0, end: 16.5 });
+    expect(spec.title).toBe("Podcast");
+    expect(spec.headline).toBeNull();
+    expect(spec.graphics.color).toBe("#ff5500");
+    expect(spec.graphics.items).toHaveLength(6);
+    // Without graphics it is the clip it always was; a video over three minutes is not one clip.
+    const plain: any = await callTool(env, owner, "make_clip", { source: id, whole: true });
+    expect(JSON.parse((sqlite.prepare("SELECT spec FROM videos WHERE id=?").get(plain.id) as any).spec)).toMatchObject({ graphics: null, headline: { text: "Podcast" } });
+    const long = source(600, transcript(150));
+    await expect(callTool(env, owner, "make_clip", { source: long, whole: true })).rejects.toThrow(/up to 3 minutes/);
+    // When the model has no answer the clip is not made (and nothing is charged for it).
+    env.AI.run = async () => ({ status: "failed" });
+    const videos = (sqlite.prepare("SELECT COUNT(*) AS n FROM videos").get() as any).n;
+    await expect(callTool(env, owner, "make_clip", { source: id, whole: true, graphics: true })).rejects.toThrow(/couldn't plan the graphics/);
+    expect((sqlite.prepare("SELECT COUNT(*) AS n FROM videos").get() as any).n).toBe(videos);
   });
 });

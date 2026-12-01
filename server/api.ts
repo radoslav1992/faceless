@@ -8,7 +8,7 @@ import { hit, hmac, rate, safeEqual, sha } from "./security";
 import { siteUrl } from "./config";
 import { allowance } from "./billing";
 import { canCreate, checkReferences, createVideo, newVideoCredits, videoView } from "./videos";
-import { findClips, findSchema, ownedSource, SOURCE_FIELDS, sourceView } from "./highlights";
+import { findClips, findSchema, ownedSource, SOURCE_FIELDS, sourceGraphics, sourceView } from "./highlights";
 import { importLink } from "./imports";
 import { draftVideo, type DraftRequest } from "./story";
 import { planFromNow, resumePosts, seriesSettings } from "./series";
@@ -23,7 +23,7 @@ import { languageCodes, languages } from "../shared/series";
 import { PRODUCT } from "../shared/brand";
 import { specSchema } from "../shared/formats";
 import { captionStyles } from "../shared/captions";
-import { layoutChoiceIds, MOMENT_COUNTS, momentLengthIds, momentSpec, type LayoutChoice, type Moment } from "../shared/highlights";
+import { HIGHLIGHT_MAX_SECONDS, layoutChoiceIds, MOMENT_COUNTS, momentLengthIds, momentSpec, type LayoutChoice, type Moment } from "../shared/highlights";
 
 // API access: personal API keys (only a SHA-256 is stored), a small REST API (/api/v1) and an MCP server (/mcp,
 // Streamable HTTP, JSON-RPC 2.0) so AI assistants can make and fetch videos — and clips of the owner's long videos —
@@ -187,26 +187,44 @@ const clipSchema = z.object({
   layout: z.enum(layoutChoiceIds as [LayoutChoice, ...LayoutChoice[]]).default("follow"),
   style: z.enum(captionStyles).default("bold"),
   captions: z.boolean().default(true), hookTitle: z.boolean().default(true), removePauses: z.boolean().default(true),
+  /** The whole video as one clip (up to 3 minutes), instead of a moment. */
+  whole: z.boolean().default(false),
+  /** Explainer graphics planned from what is said (shared/graphics.ts), in `color`. */
+  graphics: z.boolean().default(false), color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
 });
+/** The moment a clip request is about: a found one, the whole video, or seconds `start` to `end`. */
+export function clipMoment(s: ReturnType<typeof sourceView>, d: { moment?: number; start?: number; end?: number; title?: string; whole?: boolean }): Moment {
+  const blank = { why: "", caption: "", hashtags: [], text: "", score: 0, scores: { hook: 1, payoff: 1, clarity: 1, energy: 1 } };
+  if (d.whole) {
+    if (s.duration > HIGHLIGHT_MAX_SECONDS) throw new HTTPException(400, { message: "A clip is up to 3 minutes long, and this video is longer: find clips in it instead." });
+    return { ...blank, title: d.title || String(s.name || "Video").replace(/\.[A-Za-z0-9]{2,4}$/, "").slice(0, 100), start: 0, end: Math.floor(s.duration * 100) / 100 };
+  }
+  const m = d.moment !== undefined ? s.moments[d.moment] : undefined;
+  if (d.moment !== undefined && !m) throw new HTTPException(404, { message: "Moment not found. Find clips in the video first." });
+  if (m) return { ...m, title: d.title || m.title };
+  if (d.start === undefined || d.end === undefined) throw new HTTPException(400, { message: "Give a moment's index, its start and end in seconds, or whole: true." });
+  return { ...blank, title: d.title || "Clip", start: d.start, end: d.end };
+}
 /** Makes a clip of a moment of one of the owner's videos (1 credit per started minute). */
 async function makeClip(env: Env, user: DbUser, input: unknown) {
   const d = clipSchema.parse(input);
   if ((await hit(env, "api-videos", 3600, user.id)) > 30) throw new HTTPException(429, { message: "That's a lot of videos for one hour. Try again later." });
   const s = sourceView(await ownedSource(env, user.id, d.source));
-  let m: Moment | undefined = d.moment !== undefined ? s.moments[d.moment] : undefined;
-  if (d.moment !== undefined && !m) throw new HTTPException(404, { message: "Moment not found. Find clips in the video first." });
-  if (!m) {
-    if (d.start === undefined || d.end === undefined) throw new HTTPException(400, { message: "Give a moment's index, or its start and end in seconds." });
-    m = { title: d.title || "Clip", why: "", caption: "", hashtags: [], start: d.start, end: d.end, text: "", score: 0, scores: { hook: 1, payoff: 1, clarity: 1, energy: 1 } };
-  }
-  const moment = { ...m, title: d.title || m.title };
-  const spec = specSchema.parse({
+  const moment = clipMoment(s, d);
+  const draft = specSchema.parse({
     ...momentSpec(s.id, moment, { layout: d.layout, style: d.style, captions: d.captions, title: d.hookTitle, cuts: d.removePauses, fillers: d.removePauses }),
-    moment: d.moment !== undefined ? { score: m.score, why: m.why } : null,
+    moment: d.moment !== undefined && !d.whole ? { score: moment.score, why: moment.why } : null,
   });
-  await checkReferences(env, user.id, spec);
+  await checkReferences(env, user.id, draft);
+  // Checked before the graphics are planned: a clip that can't be paid for asks the model nothing.
   const a = await allowance(env, user);
-  canCreate(a, await newVideoCredits(env, user.id, spec));
+  canCreate(a, await newVideoCredits(env, user.id, draft));
+  let spec = draft;
+  if (d.graphics) {
+    const planned = await sourceGraphics(env, user.id, s.id, moment.start, moment.end);
+    // The title card is the hook on screen: the plain hook title gives way to it.
+    if (planned.items.length) spec = specSchema.parse({ ...draft, graphics: { ...planned, ...(d.color && { color: d.color }) }, ...(planned.items.some((g) => g.kind === "title") && { headline: null }) });
+  }
   const made = await createVideo(env, user, spec, a, uid());
   const v = await env.DB.prepare("SELECT * FROM videos WHERE id=?").bind(made.id).first<any>();
   return { ...(await videoOut(env, v)), credits: made.credits };
@@ -326,7 +344,7 @@ export const mcpTools = [
   },
   {
     name: "make_clip",
-    description: "Makes a vertical clip of a moment (by its index from find_clips, or start and end in seconds): framed in a layout, with captions and a hook title. Costs 1 credit per started minute. Poll get_video until it is ready.",
+    description: "Makes a vertical clip of a moment (by its index from find_clips, or start and end in seconds), or of the whole video (whole: true, up to 3 minutes): framed in a layout, with captions and a hook title, and with graphics: true an edit like a human editor's: a title card, labels on numbered points, lists that build up and key terms, planned from what is said. Costs 1 credit per started minute. Poll get_video until it is ready.",
     inputSchema: {
       type: "object", additionalProperties: false, required: ["source"],
       properties: {
@@ -335,6 +353,9 @@ export const mcpTools = [
         layout: { type: "string", enum: layoutChoiceIds, description: "follow (default: speaker focus), speakers, screen, crop or fit." },
         style: { type: "string", enum: captionStyles, description: "Caption style (default bold)." },
         captions: { type: "boolean" }, hookTitle: { type: "boolean" }, removePauses: { type: "boolean" },
+        whole: { type: "boolean", description: "The whole video as one clip (it must be up to 3 minutes long and listened to)." },
+        graphics: { type: "boolean", description: "Explainer graphics over the talk, planned from what is said. Needs the video's speech (find_clips listens to it)." },
+        color: { type: "string", description: "The graphics' colour, #rrggbb (a brand colour)." },
       },
     },
   },
