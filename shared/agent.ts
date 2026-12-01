@@ -32,7 +32,8 @@ export type MediaItem = {
 /** A draft as the chat shows it. */
 export type DraftCard = {
   type: "draft"; id: string; title: string; template: string; templateName: string; style: string; voice: string; seconds: number; credits: number;
-  scenes: { text: string; picture: string }[];
+  /** `clip`: the scene's picture is brought to life as an AI clip. */
+  scenes: { text: string; picture: string; clip?: boolean }[];
 };
 export type Card =
   | { type: "media"; items: MediaItem[] }

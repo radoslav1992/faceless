@@ -4,6 +4,9 @@ import { agentTools, DEFAULT_AGENT_MODEL, resetAgentStream } from "../server/age
 import { AGENT_DAILY_FREE, AGENT_OPEN } from "../shared/agent";
 import { seal } from "../server/crypto";
 import { defaultSeriesSettings } from "../shared/series";
+import { narrationCurrent, storySpec } from "../shared/formats";
+import { narrationKey, narrationVoice, voicedScript } from "../shared/story";
+import { CLIP_CREDITS } from "../shared/credits";
 import { call, signedIn, subscribe, testEnv } from "./helpers";
 
 // The assistant (server/agent.ts): a scripted model stands in for Claude. Each answer is what the model would send
@@ -463,6 +466,75 @@ describe("the assistant", () => {
     // Without the browser's time zone the times are UTC.
     expect(asked.at(-1).system).toContain("time zone UTC");
     expect(posts()).toHaveLength(2);
+  });
+
+  it("brings scenes to life: in a draft for its price, and in a made video once the owner confirms the cost", async () => {
+    const { env, sqlite, user, script, asked, send, decide, newChat } = await setup();
+    const t = Math.floor(Date.now() / 1000);
+    const chat = await newChat();
+    const draftOf = (request: any) => JSON.parse(request.messages.find((m: any) => m.role === "user" && m.content[0]?.tool_use_id === "call-1").content[0].content);
+    // A draft: every picture as a clip, then the first one still again. The price follows.
+    script.push(
+      use(1, "write_draft", { prompt: "An octopus", seconds: 15 }),
+      (r: any) => use(2, "edit_draft", { draft: draftOf(r).draft, animate_all: true }),
+      (r: any) => use(3, "edit_draft", { draft: draftOf(r).draft, still_scenes: [1] }),
+      (r: any) => use(4, "edit_draft", { draft: draftOf(r).draft, animate_scenes: [9] }),
+      say("Two scenes move now."),
+    );
+    const drafted = await send(chat, "A video about an octopus, with moving scenes");
+    expect(asked[0].system).toContain("never say scenes can't move");
+    expect(asked[0].tools.map((x: any) => x.name)).toContain("animate_video");
+    const plain = draftOf(asked[1]), all = JSON.parse(results(asked[2])[0].content), two = JSON.parse(results(asked[3])[0].content);
+    expect(plain.scenes.some((s: any) => s.moves)).toBe(false);
+    expect(all.scenes.map((s: any) => !!s.moves)).toEqual([true, true, true]);
+    expect(all.credits).toBe(plain.credits + 3 * CLIP_CREDITS.regular);
+    expect(two.scenes.map((s: any) => !!s.moves)).toEqual([false, true, true]);
+    expect(two.credits).toBe(plain.credits + 2 * CLIP_CREDITS.regular);
+    expect(results(asked[4])[0]).toMatchObject({ is_error: true, content: "The draft has 3 scenes: there is no scene 9." });
+    // The draft's card marks the scenes that move.
+    expect(drafted.filter((e) => e.event === "card").at(-1).card.scenes.map((s: any) => !!s.clip)).toEqual([false, true, true]);
+    // A made video of three still pictures.
+    const video = crypto.randomUUID(), file = crypto.randomUUID(), voice = crypto.randomUUID(), pictures = [0, 1, 2].map(() => crypto.randomUUID());
+    const asset = sqlite.prepare("INSERT INTO media_assets(id,user_id,video_id,kind,name,object_key,mime,bytes,duration,meta,created_at,updated_at) VALUES (?,?,?,?,?,?,?,4096,?,'{}',?,?)");
+    const scenes = lines.map((text, n) => ({ text, description: `A reef, moment ${n + 1}`, keys: [], imageId: pictures[n] }));
+    const drawn = storySpec.parse({ format: "story", title: "The octopus and the jar", narration: { kind: "voice", voiceId: "george" }, scenes });
+    // Its voice is recorded: every word on its clock, four seconds a scene.
+    const words = drawn.scenes.flatMap((s, n) => s.text.split(" ").map((text, i, all) => ({ text, start: n * 4 + (i * 3.6) / all.length, end: n * 4 + ((i + 1) * 3.6) / all.length })));
+    const spec = { ...drawn, generated: { key: narrationKey(narrationVoice("george", drawn.scenes), voicedScript(drawn.scenes)), voiceAssetId: voice, words } };
+    expect(narrationCurrent(spec)).toBe(true);
+    sqlite.prepare("INSERT INTO videos(id,user_id,spec,hook,caption,title,status,render_status,duration,created_at,updated_at) VALUES (?,?,?,?,?,?,'approved','ready',12,?,?)").run(video, user.id, JSON.stringify(spec), lines[0], "", spec.title, t, t);
+    pictures.forEach((id) => asset.run(id, user.id, video, "ai_image", "Picture", `media/${user.id}/${id}.jpg`, "image/jpeg", 0, t, t));
+    asset.run(file, user.id, video, "render", "Video", `media/${user.id}/${file}.mp4`, "video/mp4", 12, t, t);
+    asset.run(voice, user.id, video, "voice", "Voice", `media/${user.id}/${voice}.mp3`, "audio/mpeg", 12, t, t);
+    sqlite.prepare("UPDATE videos SET video_asset=? WHERE id=?").run(file, video);
+    const used = () => (sqlite.prepare("SELECT used FROM usage_windows WHERE id LIKE ?").get(`${user.id}:sub_%`) as any).used as number;
+    const stored = () => JSON.parse((sqlite.prepare("SELECT spec FROM videos WHERE id=?").get(video) as any).spec);
+    // Asked to make it move: the cost is shown and nothing is made.
+    script.push(use(6, "animate_video", { video, scenes: [7] }), use(7, "animate_video", { video }));
+    const offered = await send(chat, "Make the scenes of that video move");
+    expect(results(asked.at(-1))[0]).toMatchObject({ is_error: true, content: "The video has 3 scenes: there is no scene 7." });
+    expect(offered.find((e) => e.event === "action").action).toEqual({ id: "call-7", tool: "animate_video", summary: "The octopus and the jar", credits: 3 * CLIP_CREDITS.regular, status: "pending" });
+    expect(stored().scenes.every((s: any) => s.source === "image")).toBe(true);
+    expect(env.CONTENT.created).toHaveLength(0);
+    // Declined, then asked for two scenes in high quality and confirmed: the video is made again with those as clips.
+    script.push(say("Okay."));
+    await decide(chat, "call-7", "decline");
+    script.push(use(9, "animate_video", { video, scenes: [1, 3], quality: "high" }));
+    const again = await send(chat, "Only the first and the last, in high quality");
+    expect(again.find((e) => e.event === "action").action).toMatchObject({ credits: 2 * CLIP_CREDITS.high });
+    const spent = used();
+    script.push(say("It is being made again."));
+    const confirmed = await decide(chat, "call-9", "confirm");
+    expect(used() - spent).toBe(2 * CLIP_CREDITS.high);
+    expect(env.CONTENT.created).toHaveLength(1);
+    expect(stored().scenes.map((s: any) => [s.source, s.clipQuality, s.imageId])).toEqual([["clip", "high", pictures[0]], ["image", "regular", pictures[1]], ["clip", "high", pictures[2]]]);
+    expect(JSON.parse(results(asked.at(-1))[0].content)).toMatchObject({ video, scenes: 2, credits: 2 * CLIP_CREDITS.high, status: "queued" });
+    expect(done(confirmed).items.at(-2)).toMatchObject({ cards: [{ type: "video", id: video }], steps: [{ tool: "animate_video", ok: true }] });
+    // While it is made it can't be changed again, and a video with nothing still to move is said so.
+    script.push(use(11, "animate_video", { video }), say("It is still being made."));
+    const busy = await send(chat, "And the middle one too");
+    expect(busy.find((e) => e.event === "action")).toBeUndefined();
+    expect(results(asked.at(-1))[0]).toMatchObject({ is_error: true, content: expect.stringContaining("isn't made yet") });
   });
 
   it("starts a new series with review before posting on", () => {

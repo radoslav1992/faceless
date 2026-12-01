@@ -110,6 +110,8 @@ under `/api/admin` answers 404 to anyone else.
   whole for a while. The logs say `Agent model failed` (an error, or with `timeout: true` no answer in two minutes),
   `Agent model gave no answer`, `Agent tool failed` with the tool's name, and `Agent turn failed`, never with the
   conversation. "The assistant isn't set up on this site yet" means `migrations/0017_agent.sql` is not applied.
+  It also **brings scenes to life**: asked for video instead of still pictures, it turns a draft's or a made video's
+  pictures into AI clips (1 credit per 5 seconds, 2 in high quality), after showing the cost.
   It also **posts**: asked to post a made video, it shows the channels and the time and waits for the owner to
   confirm, then schedules the post as the Publish screen does (channels are connected on the Channels page only).
 - **A free redo**: in a made video, making one scene's picture or clip again without changing the scene is free the
