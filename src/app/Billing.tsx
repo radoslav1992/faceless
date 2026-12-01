@@ -3,7 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { AlertTriangle, ArrowRight, Check, Clock, CreditCard, Gift, Undo2 } from "lucide-react";
 import { Modal, Spinner, useToast } from "../ui";
-import { errorText, newKey, number, post, timeLeft, useApi, useAuth, usePageRestored } from "../lib";
+import { api, errorText, newKey, number, post, timeLeft, useApi, useAuth, usePageRestored, when } from "../lib";
+import type { CreditEntry, CreditHistory } from "../../shared/credits";
 import { PlanCards, CreditPacks } from "../public/Pricing";
 import { PRICE_NOTE, planById, planIncludes, tariffs, type Interval, type PaidPlanId } from "../../shared/plans";
 import { IMMEDIATE_START_TEXT, WITHDRAWAL_DAYS } from "../../shared/withdrawal";
@@ -202,6 +203,8 @@ export function BillingPage() {
         </section>
       )}
 
+      <CreditHistorySection />
+
       <section className="section grid two" style={{ alignItems: "start" }}>
         <div className="card">
           <h2 style={{ marginBottom: 14, fontSize: 18 }}>Every plan includes</h2>
@@ -216,6 +219,85 @@ export function BillingPage() {
         <CheckoutConfirm choice={confirming} busy={busy === confirming.plan} onClose={() => { if (!busy) setConfirming(null); }} onConfirm={() => void checkout(confirming)} />
       )}
     </main>
+  );
+}
+
+/** What a line of the credit history is, in words. */
+function entryLabel(e: CreditEntry) {
+  switch (e.kind) {
+    case "video": return e.clip ? "New clip" : "New video";
+    case "edit": return e.redos ? "Free redo" : e.clip ? "Clip changed" : "Video changed and made again";
+    case "transcription": return "Long video transcribed";
+    case "pack": return "Credit pack";
+    case "month": return e.granted ? "A free month from us" : "Monthly credits";
+    case "trial": return "Free credits to start";
+    case "rollover": return "Rolled over from the month before";
+    case "call": return "Credits for your call with us";
+  }
+}
+/**
+ * The credit history: every charge, refund and addition, newest first (GET /api/billing/history). What cost nothing
+ * is listed too, so the list says where every credit went and what was free.
+ */
+function CreditHistorySection() {
+  const first = useApi<CreditHistory>("/billing/history");
+  const [more, setMore] = useState<CreditEntry[]>([]);
+  const [next, setNext] = useState<number | null | undefined>(undefined);
+  const [loading, setLoading] = useState(false);
+  const toast = useToast();
+  if (!first.data) return null;
+  const entries = [...first.data.entries, ...more], cursor = next === undefined ? first.data.next : next;
+  const load = async () => {
+    if (!cursor || loading) return;
+    setLoading(true);
+    try {
+      const page = await api<CreditHistory>(`/billing/history?before=${cursor}`);
+      setMore((m) => [...m, ...page.entries]);
+      setNext(page.next);
+    } catch (e) {
+      toast(errorText(e), "bad");
+    } finally {
+      setLoading(false);
+    }
+  };
+  return (
+    <section className="section" aria-labelledby="history-title">
+      <div className="section-head">
+        <div>
+          <h2 id="history-title">Credit history</h2>
+          <p>Every credit spent, given back or added. Drafts and text changes cost nothing, and a video that fails gives its credits back.</p>
+        </div>
+      </div>
+      {entries.length ? (
+        <div className="table-wrap">
+          <table className="table credit-history">
+            <thead><tr><th scope="col">When</th><th scope="col">What</th><th scope="col" style={{ textAlign: "right" }}>Credits</th></tr></thead>
+            <tbody>
+              {entries.map((e) => {
+                const spent = e.credits < 0, back = e.state === "refunded";
+                return (
+                  <tr key={e.id}>
+                    <td className="muted small" style={{ whiteSpace: "nowrap" }}>{when(e.at)}</td>
+                    <td>
+                      <span>{entryLabel(e)}</span>
+                      {e.kind === "month" && e.plan && !e.granted && <span className="muted" translate="no"> · {planById(e.plan as PaidPlanId)?.name ?? e.plan}</span>}
+                      {e.title && <> · {e.videoId ? <Link className="link" to={`/app/videos/${e.videoId}`} translate="no">{e.title}</Link> : <span translate="no">{e.title}</span>}</>}
+                      {back && <span className="chip" style={{ marginLeft: 8 }}>{spent ? "Failed: credits given back" : "Refunded"}</span>}
+                      {e.state === "working" && <span className="chip" style={{ marginLeft: 8 }}>In progress</span>}
+                    </td>
+                    <td style={{ textAlign: "right", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }} className={e.credits > 0 && !back ? "credit-plus" : undefined}>
+                      {e.credits === 0 ? "Free" : back ? <s className="muted">{spent ? "−" : "+"}{number(Math.abs(e.credits))}</s> : <strong>{spent ? "−" : "+"}{number(Math.abs(e.credits))}</strong>}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : <p className="muted">Nothing yet. Your first video will show here with what it cost.</p>}
+      {first.data.unlisted > 0 && <p className="hint" style={{ marginTop: 8 }}>{`${number(first.data.unlisted)} credits of this month were spent on videos you have deleted since: their lines went with the videos.`}</p>}
+      {cursor && <button type="button" className="btn" style={{ marginTop: 12 }} disabled={loading} onClick={() => void load()}>{loading && <Spinner label="Loading" />}Show earlier</button>}
+    </section>
   );
 }
 

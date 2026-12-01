@@ -137,7 +137,9 @@ a clip credit costs at most ~$0.21 to make, below a credit's value on every plan
 edit of a made video costs only what it asks for again: new narration when the words or voice changed (1 credit per
 started 30 seconds), 1 credit per 5 new pictures, and new clips. A video never made (its first run failed and was
 refunded) costs what a new one does when it is made again, whatever its failed run made. Changes to the caption, hashtags or title need no new render; other free changes
-(subtitles, music, sound effects, transitions, timing) re-render for 0 credits.
+(subtitles, music, sound effects, transitions, timing) re-render for 0 credits. Whether an edit changes the picture
+or sound is decided by `visualPart`, which compares the two specs with their keys in order (a run writes a scene's
+new picture at the end of the scene; the editor sends it where the schema has it) and leaves out `redone`.
 
 **A free redo** (`freeRedos`, `shared/formats.ts`). A picture or a clip is a draw, and one can come out wrong (a
 garbled face, an extra hand). In a made video, making a scene's picture or its clip again **without changing the
@@ -147,6 +149,13 @@ video's spec remembers it (`redone`: the scene's fingerprint and what was given;
 what a client sends), so the next redo of that scene is priced as any new picture or clip, and a changed description
 is a new scene. A redo given in a run that failed is still free in the next. Not for product ads (their pictures
 and shots are priced by the ad's film model) or the character sheet. The editor says so on the buttons and shows the free redos in the price.
+
+**The credit history** (`creditHistory` in `server/billing.ts`, `GET /api/billing/history`, Billing). Every line is
+read from what is stored anyway, nothing is written for it: the runs (what each reserved, `refunded` when it failed
+and the trigger gave the credits back, `working` while it runs, free ones too; a run's payload keeps `redos`, how many
+scenes it made again for free, through retention), the credit packs (`credit_topups`), each usage window's own
+credits and what rolled over into it, and the credits given for a call. Newest first, 50 lines at a time (`before`).
+A deleted video takes its runs with it, so `unlisted` says how much of the current month's use has no line.
 
 **Drama series** (`shared/drama.ts`). A series that tells one continuing story in
 episodes, as a setting of a story series (`drama` in its settings), not a page or a template of its own: schedule,
@@ -494,6 +503,9 @@ can't be made leaves its scene without one; without the model's answer, the whoo
   editor. Text to video splits the owner's script into scenes (`scriptScenes`) and only describes their pictures
   (`planScenes`); a storytime with the owner's own story is split the same way.
 - `POST /api/story/plan` (free, 30 an hour) describes pictures for scenes that already have words.
+- `POST /api/story/hooks` (free, 30 an hour) offers three other first lines for a script (`writeHooks`: a fact, a
+  question, a bold claim; only what the script has, in its language). The editor shows them on scene 1 (**Try other
+  openings**), with the line there was to go back to.
 - `POST /api/story/sounds` (free, 30 an hour) chooses sound effects for scenes that are already made (`chooseSounds`,
   as above, new sounds included), as library IDs. The editor calls it when sound effects are switched on with none
   chosen (or with **Choose sounds for me**), and fills only the empty ones.

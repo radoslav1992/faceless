@@ -12,6 +12,7 @@ import { hmac, origin, rate, sendMail, sha } from "./security";
 import { writeState } from "./ops-state";
 import { commissionForInvoice, commissionForPack, reverseCommission } from "./affiliates";
 import { PRODUCT } from "../shared/brand";
+import type { CreditEntry, CreditHistory } from "../shared/credits";
 
 export const billing = new Hono<App>();
 export function stripe(env: Env) {
@@ -283,6 +284,59 @@ billing.post("/checkout", async (c) => {
  * A credit pack: a one-time payment, for active subscribers (their credits roll over like the plan's). Credits are
  * added when Stripe reports the payment (webhook, creditTopup), never on the redirect back.
  */
+/** How many lines of the credit history are read at once. */
+const HISTORY_PAGE = 50;
+/**
+ * The credit history: every run that reserved credits (or was free), with what came back when it failed; the credit
+ * packs; each month's credits and what rolled over into it. Newest first, read from what is stored anyway (runs,
+ * credit_topups, usage_windows, call_offers): nothing is written for it. A deleted video takes its runs with it, so
+ * `unlisted` says how much of this month's use has no line any more.
+ */
+export async function creditHistory(e: Env, u: DbUser, before?: number): Promise<CreditHistory> {
+  const until = before ?? now() + DAY, take = HISTORY_PAGE + 10;
+  const [runs, packs, windows, call, a] = await Promise.all([
+    e.DB.prepare(
+      `SELECT r.id,r.kind,r.credits,r.status,r.created_at AS at,r.video_id AS videoId,v.title,v.kind AS videoKind,
+        json_extract(r.payload,'$.revision') AS revision,json_extract(r.payload,'$.redos') AS redos,
+        (SELECT a.name FROM media_assets a WHERE a.id=json_extract(r.payload,'$.assetId') AND a.user_id=r.user_id) AS file
+       FROM runs r LEFT JOIN videos v ON v.id=r.video_id WHERE r.user_id=? AND r.created_at<? ORDER BY r.created_at DESC LIMIT ?`,
+    ).bind(u.id, until, take).all<any>(),
+    e.DB.prepare("SELECT session_id AS id,credits,refunded,created_at AS at FROM credit_topups WHERE user_id=? AND created_at<? ORDER BY created_at DESC LIMIT ?")
+      .bind(u.id, until, take).all<any>(),
+    e.DB.prepare("SELECT id,plan,quota,carried,topped,created_at AS at FROM usage_windows WHERE user_id=? AND created_at>0 AND created_at<? ORDER BY created_at DESC LIMIT ?")
+      .bind(u.id, until, take).all<any>(),
+    e.DB.prepare("SELECT credits,done_at AS at FROM call_offers WHERE user_id=? AND status='done' AND credits>0 AND done_at<?").bind(u.id, until).first<any>(),
+    allowance(e, u),
+  ]);
+  const entries: CreditEntry[] = [];
+  for (const r of runs.results) {
+    const state = r.status === "failed" ? { state: "refunded" as const } : r.status !== "completed" ? { state: "working" as const } : {};
+    if (r.kind === "speech") entries.push({ id: r.id, at: r.at, kind: "transcription", credits: -r.credits, ...state, ...(r.file && { title: r.file }) });
+    else entries.push({
+      id: r.id, at: r.at, kind: (r.revision ?? 1) > 1 ? "edit" : "video", credits: -r.credits, ...state,
+      ...(r.title && { title: r.title }), ...(r.videoId && { videoId: r.videoId }), ...(r.videoKind === "highlight" && { clip: true }), ...(r.redos > 0 && { redos: r.redos }),
+    });
+  }
+  for (const p of packs.results) entries.push({ id: `pack:${await sha(p.id)}`.slice(0, 24), at: p.at, kind: "pack", credits: p.credits, ...(p.refunded && { state: "refunded" as const }) });
+  for (const w of windows.results) {
+    const own = Math.max(0, w.quota - w.carried - w.topped), trial = w.id === `${u.id}:trial`;
+    if (own > 0) entries.push({ id: `month:${w.at}`, at: w.at, kind: trial ? "trial" : "month", credits: own, ...(!trial && { plan: w.plan, ...(w.id.includes(`:${GRANT_PREFIX}`) && { granted: true }) }) });
+    if (w.carried > 0) entries.push({ id: `rollover:${w.at}`, at: w.at, kind: "rollover", credits: w.carried });
+  }
+  if (call) entries.push({ id: "call", at: call.at, kind: "call", credits: call.credits });
+  entries.sort((x, y) => y.at - x.at || (x.id < y.id ? -1 : 1));
+  // A page ends between two moments, never inside one: the next page starts before the last line's time.
+  let end = Math.min(entries.length, HISTORY_PAGE);
+  while (end > 0 && end < entries.length && entries[end].at === entries[end - 1].at) end++;
+  const more = end < entries.length || [runs, packs, windows].some((x) => x.results.length === take);
+  const listed = await e.DB.prepare("SELECT COALESCE(SUM(credits),0) AS n FROM runs WHERE user_id=? AND window_id=? AND status<>'failed'").bind(u.id, a.window).first<{ n: number }>();
+  return { entries: entries.slice(0, end), next: more && end > 0 ? entries[end - 1].at : null, unlisted: Math.max(0, a.used - (listed?.n ?? 0)) };
+}
+billing.get("/history", async (c) => {
+  const before = z.coerce.number().int().positive().optional().parse(c.req.query("before") || undefined);
+  return c.json(await creditHistory(c.env, c.get("user"), before));
+});
+
 billing.post("/topup", async (c) => {
   const u = c.get("user");
   if (!u.verified) throw new HTTPException(403, { message: "Confirm your email before buying credits." });
