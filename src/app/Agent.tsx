@@ -30,12 +30,13 @@ const STEPS: Record<string, string> = {
   get_video: "Checking the video", list_videos: "Looking at your videos", list_video_types: "Looking at the video types", get_account: "Checking your credits",
   load_skill: "Loading a skill", list_series: "Looking at your series", set_series_status: "Updating the series", list_long_videos: "Looking at your long videos",
   import_video: "Importing the video", find_clips: "Finding clips", get_long_video: "Reading the long video", make_clip: "Cutting the clip",
+  animate_video: "Bringing the scenes to life", suggest_replies: "Offering answers",
 };
 const stepLabel = (tool: string) => STEPS[tool] ?? "Working";
 /** The steps that take a while, said while they run. */
 const SLOW: Record<string, string> = { write_draft: "this takes a minute or two", find_clips: "this can take a few minutes", import_video: "this can take a few minutes" };
 /** What a confirmation is for, in words. */
-const ACTIONS: Record<string, string> = { make_video: "Make the video", make_clip: "Cut the clip", find_clips: "Transcribe the video to find clips in it", publish_video: "Post the video" };
+const ACTIONS: Record<string, string> = { make_video: "Make the video", make_clip: "Cut the clip", find_clips: "Transcribe the video to find clips in it", publish_video: "Post the video", animate_video: "Bring the scenes to life" };
 /** The browser's time zone: the times the owner names are read in it. */
 const zone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return undefined; } };
 
@@ -116,7 +117,7 @@ function Draft({ card, onMake, disabled }: { card: DraftCard; onMake: () => void
         {scenes.map((s, i) => (
           <li key={i}>
             <span translate="no">{s.text}</span>
-            <span className="muted small" translate="no">{s.picture}</span>
+            <span className="muted small"><span translate="no">{s.picture}</span>{s.clip && <span className="chip" style={{ marginLeft: 6 }}>AI clip</span>}</span>
           </li>
         ))}
       </ol>

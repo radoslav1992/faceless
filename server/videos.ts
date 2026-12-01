@@ -315,28 +315,36 @@ videos.get("/:id", async (c) => {
     .bind(v.id, v.series_id).first<any>();
   return c.json({ video: videoView({ ...v, ...extra, phase: run?.status === "queued" || run?.status === "running" ? run.phase : null }, true) });
 });
+/**
+ * Saves an edit of the owner's video `v` (the Video page's editor, the assistant): at once when nothing of the
+ * picture or sound changed, else as a new run that makes the video again, charged for what it makes.
+ */
+export async function saveVideoEdit(env: Env, user: DbUser, v: any, given: Spec, key: string) {
+  const stored = json<Spec>(v.spec, given);
+  if ((stored.format || "story") !== given.format) throw new HTTPException(400, { message: "A video can't change its type. Make a new one instead." });
+  // The paid recording stays with the video while its words and voice do not change, the presenter's video while its
+  // avatar, quality and recording do not (and a clip's tracking while its moment does not, its paid moment until a run
+  // that charges for a new one makes it).
+  const spec = { ...stripGenerated(given), ...serverParts(stored, given) } as Spec;
+  await checkReferences(env, user.id, spec, !isHighlight(stored) && stored.narration?.kind === "voice" ? stored.narration.voiceId : null,
+    !isHighlight(stored) ? stored.presenter?.avatarId : null);
+  if (visualPart(spec) === visualPart(stored) && v.render_status === "ready") {
+    await env.DB.prepare("UPDATE videos SET spec=?,caption=?,title=?,updated_at=? WHERE id=?").bind(JSON.stringify(spec), spec.caption, spec.title, now(), v.id).run();
+    return { video: videoView({ ...v, spec: JSON.stringify(spec), caption: spec.caption, title: spec.title }, true), rendering: false as const, credits: 0 };
+  }
+  if (["queued", "running"].includes(v.render_status)) throw new HTTPException(409, { message: "This video is still being made. Edit it when it's ready." });
+  const live = await env.DB.prepare("SELECT 1 FROM publications WHERE video_id=? AND status='publishing'").bind(v.id).first();
+  if (live) throw new HTTPException(409, { message: "This video is being published right now. Edit it in a minute." });
+  const { credits } = await rerun(env, user, v, spec, key, stored);
+  return { video: videoView(await ownedVideo(env, user.id, v.id), true), rendering: true as const, credits };
+}
 videos.put("/:id", async (c) => {
   const user = c.get("user");
   await rate(c, "video-edit", 200, 3600, user.id);
   const v = await ownedVideo(c.env, user.id, c.req.param("id"));
   const d = z.object({ spec: specSchema, idempotencyKey: z.uuid() }).parse(await c.req.json());
-  const stored = json<Spec>(v.spec, d.spec);
-  if ((stored.format || "story") !== d.spec.format) throw new HTTPException(400, { message: "A video can't change its type. Make a new one instead." });
-  // The paid recording stays with the video while its words and voice do not change, the presenter's video while its
-  // avatar, quality and recording do not (and a clip's tracking while its moment does not, its paid moment until a run
-  // that charges for a new one makes it).
-  const spec = { ...stripGenerated(d.spec), ...serverParts(stored, d.spec) } as Spec;
-  await checkReferences(c.env, user.id, spec, !isHighlight(stored) && stored.narration?.kind === "voice" ? stored.narration.voiceId : null,
-    !isHighlight(stored) ? stored.presenter?.avatarId : null);
-  if (visualPart(spec) === visualPart(stored) && v.render_status === "ready") {
-    await c.env.DB.prepare("UPDATE videos SET spec=?,caption=?,title=?,updated_at=? WHERE id=?").bind(JSON.stringify(spec), spec.caption, spec.title, now(), v.id).run();
-    return c.json({ video: videoView({ ...v, spec: JSON.stringify(spec), caption: spec.caption, title: spec.title }, true), rendering: false });
-  }
-  if (["queued", "running"].includes(v.render_status)) throw new HTTPException(409, { message: "This video is still being made. Edit it when it's ready." });
-  const live = await c.env.DB.prepare("SELECT 1 FROM publications WHERE video_id=? AND status='publishing'").bind(v.id).first();
-  if (live) throw new HTTPException(409, { message: "This video is being published right now. Edit it in a minute." });
-  const { credits } = await rerun(c.env, user, v, spec, d.idempotencyKey, stored);
-  return c.json({ video: videoView(await ownedVideo(c.env, user.id, v.id), true), rendering: true, credits });
+  const saved = await saveVideoEdit(c.env, user, v, d.spec, d.idempotencyKey);
+  return c.json(saved.rendering ? saved : { video: saved.video, rendering: false });
 });
 videos.post("/:id/render", async (c) => {
   const user = c.get("user");

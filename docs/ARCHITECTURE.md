@@ -903,17 +903,24 @@ to the model, so a free account has 15 a day and a paid one 200.
 - **Tools**: those of the API and MCP server under the same names (`callTool` in `server/api.ts`: video types,
   videos, series, long videos, clips, the account), and the assistant's own: `list_voices`, `search_library`,
   `list_my_files`, `show_media`, `suggest_replies` (answers to tap under a question; it ends the turn), `write_draft`,
-  `get_draft`, `edit_draft`, `make_video`, `list_channels`, `publish_video`, `list_posts`, `load_skill`. Its instructions have it ask for a video's length before the
+  `get_draft`, `edit_draft`, `make_video`, `animate_video`, `list_channels`, `publish_video`, `list_posts`,
+  `load_skill`. Its instructions have it ask for a video's length before the
   first draft (a second costs credits), once, with answers to tap. A draft is the
   writer's (`draftVideo`, with Create's limits), kept in `agent_drafts`; it opens in the editor
   (`/app/create?template=…&agentDraft=…`) and is made once, however often that is asked (`video_id`).
 - **What it shows**: a tool's result can carry cards (`Card`): media to look at or play (a picture, a clip, music, a
   sound, a voice: only what the owner is offered, checked on the server), a draft with its scenes and cost, a video
   that updates itself while it is made.
-- **Spending** (`SPENDS`: `make_video`, `make_clip`, `find_clips` with credits): the call is priced before it runs and
+- **Spending** (`SPENDS`: `make_video`, `make_clip`, `animate_video`, `find_clips` with credits): the call is priced before it runs and
   is not run. The turn stops, the chat shows the action with its cost, and `POST …/actions` with `confirm` runs it
   as the app's own screens would (the same checks and limits) and lets the model go on; `decline`, or saying
   something else instead, answers the call as not done. A call that can't be priced is never run.
+- **Moving scenes**: a scene's AI picture can be an AI clip made from it (`animatedSpec` in `shared/formats.ts`, as
+  the editor's "AI clips for all picture scenes": each clip 5 or 10 seconds by its scene's length). In a draft,
+  `edit_draft` takes `animate_all`, `animate_scenes`, `still_scenes` and `clip_quality`, and the draft's price
+  includes the clips. In a made video, `animate_video` is one of the calls that wait: the edit is priced with
+  `specCredits` against the stored video, shown, and on confirm saved as the editor saves an edit (`saveVideoEdit`
+  in `server/videos.ts`), which makes the video again.
 - **Posting** (`publish_video`) waits for the owner in the same way, though it costs nothing: a post can't be taken
   back. The call is checked as the Publish screen checks it (`planPublish` in `server/publishing.ts`: the video is
   ready, the channels are the owner's and work, YouTube's made-for-kids answer is there, the time is allowed) and

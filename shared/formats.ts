@@ -15,7 +15,7 @@ import { adClipPrompt, adStill, AD_CLIP_QUALITY, oneShotCredits, oneShotOf, oneS
 import { acted, cutawayPrompt, filmTiming, lipSyncPrompt, shotPrompt, shotSeconds, shotStill, takeKey } from "./drama";
 import { languageName } from "./series";
 import {
-  characterSheetPrompt, clipFor, clipPrompt, fingerprint, masterShotPrompt, narrationKey, narrationSchema, narrationVoice, placeKey, placeOf, placeSchema, placeSheetPrompt, scenePrompt, storySceneSchema, storyScript, storyStyleIds, STORY_MAX_CHARS, STORY_MAX_PLACES, STORY_MAX_SCENES, voicedScript, type StoryStyle,
+  characterSheetPrompt, clipFor, clipPrompt, estimatedTimings, fingerprint, masterShotPrompt, narrationKey, narrationSchema, narrationVoice, placeKey, placeOf, placeSchema, placeSheetPrompt, scenePrompt, storySceneSchema, storyScript, storyStyleIds, storyTiming, textWords, STORY_MAX_CHARS, STORY_MAX_PLACES, STORY_MAX_SCENES, voicedScript, type StoryStyle,
 } from "./story";
 
 // The editable description ("spec") of a video, one of two formats:
@@ -446,6 +446,26 @@ export function estimatedSeconds(spec: Spec) {
   if (isHighlight(spec)) return spokenSeconds(spec);
   if (filmClock(spec)) return spokenSeconds(spec);
   return spokenSeconds(spec) + (narrationCurrent(spec) && spec.generated?.words.length ? 0.3 : 0.5);
+}
+/**
+ * The video with its drawn pictures brought to life: every scene that shows an AI picture (or, of those, the scenes
+ * of `only`, by index) becomes an AI clip made from its picture, as long as the scene needs (5 or 10 seconds, by the
+ * recorded voice or the script's estimate). As the editor's "AI clips for all picture scenes" does it. A video over
+ * a background clip shows no pictures, a presenter that fills the frame hides them, an ad's shots are filmed
+ * already: none of those change. `count`: how many scenes changed.
+ */
+export function animatedSpec(spec: StorySpec, quality: ClipQuality = "regular", only?: number[]): { spec: StorySpec; count: number } {
+  if (spec.backdrop || spec.product) return { spec, count: 0 };
+  const recorded = narrationCurrent(spec) && spec.generated?.words.length ? spec.generated.words : null;
+  const said = recorded ?? estimatedTimings(textWords(storyScript(spec.scenes)));
+  const timed = storyTiming(spec.scenes, said, Math.max(1, (said.at(-1)?.end ?? 1) + (recorded ? 0.3 : 0.5))).scenes;
+  let count = 0;
+  const scenes = spec.scenes.map((s, i) => {
+    if (s.source !== "image" || (only && !only.includes(i)) || (showsPresenter(spec, i) && spec.presenter!.layout === "full")) return s;
+    count++;
+    return { ...s, source: "clip" as const, clipId: undefined, clipSeconds: clipFor(timed[i] ? timed[i].end - timed[i].start : 5), clipQuality: quality };
+  });
+  return { spec: { ...spec, scenes }, count };
 }
 /**
  * Why a video can't be translated into another language, or null when it can: its pictures and clips are kept and
