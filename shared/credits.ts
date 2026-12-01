@@ -69,3 +69,39 @@ export const speechCredits = (seconds: number) => Math.max(1, Math.ceil(seconds 
 
 /** "1 credit", "12 credits" */
 export const creditsLabel = (n: number) => `${n.toLocaleString(SITE.locale)} credit${n === 1 ? "" : "s"}`;
+
+/**
+ * One line of the credit history (Billing): something that spent credits (a negative number), added them (positive)
+ * or cost nothing (0: a free edit, a free redo).
+ */
+export type CreditEntry = {
+  id: string;
+  /** When, in seconds. */
+  at: number;
+  /**
+   * `video`: a new video or clip; `edit`: a made video made again after a change; `transcription`: a long video
+   * listened to; `pack`: a credit pack bought; `month`: a month's credits of the plan (`plan`); `trial`: the free
+   * credits; `rollover`: credits brought over from the month before; `call`: credits given for a call with us.
+   */
+  kind: "video" | "edit" | "transcription" | "pack" | "month" | "trial" | "rollover" | "call";
+  credits: number;
+  /** `refunded`: the credits came back (a failed video) or were taken back (a refunded pack); `working`: still being made. */
+  state?: "refunded" | "working";
+  /** The video's or file's name, and the video while it exists. */
+  title?: string;
+  videoId?: string;
+  /** A clip cut from a long video. */
+  clip?: boolean;
+  /** How many scenes were made again for free in this edit. */
+  redos?: number;
+  /** A month's plan, and whether it was given by us. */
+  plan?: string;
+  granted?: boolean;
+};
+export type CreditHistory = {
+  entries: CreditEntry[];
+  /** Ask for the entries before this time to read on; null at the end. */
+  next: number | null;
+  /** Credits of this month spent on videos that were deleted since (their lines went with them). */
+  unlisted: number;
+};

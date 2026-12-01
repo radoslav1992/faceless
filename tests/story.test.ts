@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import worker from "../server/index";
 import { ContentGeneration } from "../server/content-workflow";
 import { planRender, type PlanContext } from "../server/render-plan";
-import { acceptScenePlan, acceptStory, conceptToSpec, OWNER_RULE, storyShape, VARIETY_RULE } from "../server/story";
+import { acceptHooks, acceptScenePlan, acceptStory, conceptToSpec, OWNER_RULE, storyShape, VARIETY_RULE } from "../server/story";
 import { acceptNewSounds, acceptSounds, rankSounds } from "../server/sounds";
 import { alignedWords, ALIGNMENT_URL, forcedAlignment, languageCode, speak, SPEECH_MODEL } from "../server/providers/elevenlabs";
 import { adminClipModels, clipModelFor, falRequest, ONE_SHOT_25_MODEL, ONE_SHOT_MODEL, oneShotModel, oneShotRequest, PRODUCT_TEXT, referenceModel, referencePrompt, submitFal } from "../server/providers/fal";
@@ -23,6 +23,7 @@ import {
 import { captionTimeline } from "../shared/caption-scene";
 import { alignmentWords, keyWordIndex, styledCaptions, titleCase, type CaptionWord } from "../shared/captions";
 import { CLIP_CREDITS, pictureCredits, videoCredits, voiceCredits } from "../shared/credits";
+import { applyRetention } from "../server/retention";
 import { SCENE_SOUND_TAIL, SOUND_VOLUME, WHOOSH_LEAD } from "../shared/sounds";
 
 // Narrated videos (shared/story.ts): scenes on the voiceover's clock, their pictures, transitions centred on scene
@@ -1049,6 +1050,110 @@ describe("narrated videos in the content run", () => {
     forged.title = "Renamed";
     await call(worker, env, "PUT", `/api/videos/${created.data.id}`, { spec: forged, idempotencyKey: crypto.randomUUID() }, user.cookie);
     expect(Object.keys((await read()).spec.redone)).toHaveLength(3);
+  });
+
+  it("offers three other openings for a video's first line, in its language, from the script alone", async () => {
+    const { env, user } = await setup();
+    const asked: any[] = [];
+    let answer: unknown = { hooks: ["An octopus has three hearts, and two of them stop when it swims.", "\"Why does an octopus have blue blood?\"", "Everything you know about hearts is wrong underwater."] };
+    env.AI.run = async (model: string, request: any) => { asked.push({ model, request }); return { status: "completed", output_text: JSON.stringify(answer) }; };
+    const texts = ["Octopuses have three hearts and blue blood.", "Two hearts pump blood to the gills.", "The third feeds the rest of the body."];
+    const hooks = await call(worker, env, "POST", "/api/story/hooks", { texts, language: "bg" }, user.cookie);
+    expect(hooks.status).toBe(200);
+    // Three lines, plain (no quotation marks around them).
+    expect(hooks.data.hooks).toEqual(["An octopus has three hearts, and two of them stop when it swims.", "Why does an octopus have blue blood?", "Everything you know about hearts is wrong underwater."]);
+    // The writer is told the language, the angles and what an opening never is; the script goes as data, by line.
+    const said = asked[0].request;
+    expect(said.instructions).toContain("in Bulgarian");
+    expect(said.instructions).toContain("never a fact, a number or a name the script does not have");
+    expect(said.instructions).toContain("no 'In this video'");
+    expect(JSON.parse(said.input).script).toEqual(texts.map((text, i) => ({ id: `s${i + 1}`, text })));
+    // The line there is, the same line twice and a line far too long are not offered.
+    expect(acceptHooks({ hooks: ["octopuses have three hearts and blue blood", "A new one.", "a new one", Array(40).fill("word").join(" "), 7] }, texts[0])).toEqual(["A new one."]);
+    expect(acceptHooks("no", texts[0])).toEqual([]);
+    // Nothing usable is said so, not shown as an empty list; the script is needed.
+    answer = { hooks: [texts[0], "", ""] };
+    expect((await call(worker, env, "POST", "/api/story/hooks", { texts, language: "bg" }, user.cookie)).status).toBe(503);
+    expect((await call(worker, env, "POST", "/api/story/hooks", { texts: [] }, user.cookie)).status).toBe(400);
+    expect((await call(worker, env, "POST", "/api/story/hooks", { texts }, undefined)).status).toBe(401);
+  });
+
+  it("lists every credit spent, given back and added in the credit history", async () => {
+    const { env, sqlite, user, spec, used, run } = await setup();
+    providers();
+    const history = async (query = "", cookie = user.cookie) => (await call(worker, env, "GET", `/api/billing/history${query}`, undefined, cookie)).data;
+    // The lines are in order of time, to the second: what was there moves back before the next thing happens.
+    const later = () => { sqlite.prepare("UPDATE runs SET created_at=created_at-10").run(); sqlite.prepare("UPDATE usage_windows SET created_at=created_at-10").run(); };
+    // A new account's month: the plan's credits, nothing spent.
+    const plan = (sqlite.prepare("SELECT quota FROM usage_windows WHERE id LIKE ?").get(`${user.id}:sub_%`) as any).quota as number;
+    expect(await history()).toMatchObject({ entries: [{ kind: "month", plan: "starter", credits: plan }], next: null, unlisted: 0 });
+    // A video: what it cost, under its title, linked to it.
+    later();
+    const created = await call(worker, env, "POST", "/api/videos", { spec: { ...spec, title: "The octopus" }, idempotencyKey: crypto.randomUUID() }, user.cookie);
+    expect((await history()).entries[0]).toMatchObject({ kind: "video", credits: -created.data.credits, state: "working", title: "The octopus", videoId: created.data.id });
+    await run();
+    expect((await history()).entries[0].state).toBeUndefined();
+    const read = async () => (await call(worker, env, "GET", `/api/videos/${created.data.id}`, undefined, user.cookie)).data.video;
+    const edit = async (change: (s: StorySpec) => void) => {
+      const next = structuredClone((await read()).spec) as StorySpec;
+      change(next);
+      later();
+      await call(worker, env, "PUT", `/api/videos/${created.data.id}`, { spec: next, idempotencyKey: crypto.randomUUID() }, user.cookie);
+      await run();
+    };
+    // A scene made again for free is a line that says so; the next redo is a paid edit; a new caption makes no run.
+    await edit((x) => { x.scenes[0].imageId = undefined; });
+    await edit((x) => { x.scenes[0].imageId = undefined; });
+    await edit((x) => { x.caption = "A home on the reef."; });
+    expect((await read()).caption).toBe("A home on the reef.");
+    // (Nothing of the picture changed, though the run wrote the scene's new picture in another place of the scene.)
+    expect(env.CONTENT.created).toHaveLength(0);
+    const lines = (await history()).entries;
+    expect(lines.map((e: any) => [e.kind, e.credits, e.redos ?? 0])).toEqual([["edit", -pictureCredits(1), 0], ["edit", 0, 1], ["video", -created.data.credits, 0], ["month", plan, 0]]);
+    expect(lines.every((e: any) => e.kind === "month" || e.title === "The octopus")).toBe(true);
+    // What cleanup keeps of an old run still says the redo was free.
+    sqlite.prepare("UPDATE runs SET provider='{\"ticket\":1}',payload=json_set(payload,'$.prompt','words'),updated_at=updated_at-40*86400").run();
+    await applyRetention(env);
+    expect((sqlite.prepare("SELECT payload FROM runs").all() as any[]).map((r) => Object.keys(JSON.parse(r.payload)).sort().join()).sort()).toEqual(["redos,revision,watermark", "revision,watermark", "revision,watermark"]);
+    expect((await history()).entries.map((e: any) => [e.kind, e.redos ?? 0])).toEqual([["edit", 0], ["edit", 1], ["video", 0], ["month", 0]]);
+    // A video that fails gives its credits back: the line stays, marked.
+    const spent = used();
+    later();
+    const failed = await call(worker, env, "POST", "/api/videos", { spec: { ...spec, title: "Never made" }, idempotencyKey: crypto.randomUUID() }, user.cookie);
+    env.CONTENT.created.splice(0);
+    sqlite.prepare("UPDATE runs SET status='failed' WHERE id=?").run(failed.data.runId);
+    expect(used()).toBe(spent);
+    expect((await history()).entries[0]).toMatchObject({ kind: "video", credits: -failed.data.credits, state: "refunded", title: "Never made" });
+    // A credit pack, and one that was refunded; a long video's transcription.
+    const t = Math.floor(Date.now() / 1000);
+    sqlite.prepare("INSERT INTO credit_topups(session_id,user_id,pack,credits,amount,refunded,created_at) VALUES ('cs_1',?,'small',50,900,0,?),('cs_2',?,'small',50,900,1,?)").run(user.id, t + 10, user.id, t + 20);
+    const window = (sqlite.prepare("SELECT id FROM usage_windows WHERE id LIKE ?").get(`${user.id}:sub_%`) as any).id;
+    sqlite.prepare("INSERT INTO runs(id,user_id,video_id,window_id,idempotency_key,kind,credits,status,payload,created_at,updated_at) VALUES ('speech-1',?,NULL,?,'k-speech','speech',3,'completed','{}',?,?)").run(user.id, window, t + 30, t + 30);
+    const top = (await history()).entries.slice(0, 3);
+    expect(top.map((e: any) => [e.kind, e.credits, e.state ?? ""])).toEqual([["transcription", -3, ""], ["pack", 50, "refunded"], ["pack", 50, ""]]);
+    expect(JSON.stringify(top)).not.toContain("cs_");
+    // Someone else reads only their own.
+    const other = signedIn(sqlite);
+    expect((await history("", other.cookie)).entries.every((e: any) => e.kind === "trial")).toBe(true);
+    // A deleted video takes its lines with it: what it used of the month is said in a number.
+    const before = (await history()).unlisted;
+    expect(before).toBe(0);
+    await call(worker, env, "DELETE", `/api/videos/${created.data.id}`, undefined, user.cookie);
+    const after = await history();
+    expect(after.unlisted).toBe(created.data.credits + pictureCredits(1));
+    expect(after.entries.some((e: any) => e.videoId === created.data.id)).toBe(false);
+    // Read a page at a time: 50 lines, then the rest, none twice.
+    const insert = sqlite.prepare("INSERT INTO runs(id,user_id,video_id,window_id,idempotency_key,kind,credits,status,payload,created_at,updated_at) VALUES (?,?,NULL,?,?,'speech',0,'completed','{}',?,?)");
+    for (let n = 0; n < 70; n++) insert.run(`old-${n}`, user.id, window, `old-${n}`, t - 1000 - Math.floor(n / 2), t);
+    const one = await history();
+    expect(one.entries.length).toBeGreaterThanOrEqual(50);
+    expect(one.next).toBe(one.entries.at(-1).at);
+    const two = await history(`?before=${one.next}`);
+    expect(two.next).toBeNull();
+    const ids = [...one.entries, ...two.entries].map((e: any) => e.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids.filter((x: string) => x.startsWith("old-"))).toHaveLength(70);
+    expect((await call(worker, env, "GET", "/api/billing/history?before=x", undefined, user.cookie)).status).toBe(400);
   });
 
   it("makes a product ad: shots drawn and filmed with the product's photos, their sound under the voice, no film look", async () => {

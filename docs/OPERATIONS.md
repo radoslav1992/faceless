@@ -117,6 +117,12 @@ under `/api/admin` answers 404 to anyone else.
   a fourth scene's, cost as usual. Product ads are left out (their shots use the expensive film models). The site
   pays the provider for a free redo: a picture is a few cents, a film shot about $0.40, so at most about $1.30 a
   video. `FREE_REDO_SCENES` in `shared/formats.ts` changes the three.
+- **Credit history**: Billing lists every credit spent, given back or added (videos, edits, free redos, failed videos
+  with their credits back, packs, each month's credits and what rolled over). It reads the existing tables, so there
+  is nothing to migrate. A deleted video's lines go with it; the page says how many credits of the month that was.
+- **Other openings**: on scene 1 of a narrated video the editor offers **Try other openings**: three first lines from
+  other angles (a fact, a question, a bold claim), written from the script alone by the writer model, free, 30 an
+  hour per person. Choosing one changes the words like typing them would (a made video records the voice again).
 - **New series start with review on**: an episode waits for the owner before it posts, and they switch review off
   when the episodes come out as they want. Series made before keep their setting.
 - **Photos of people**: in the **Holiday greeting** style, everyone can add up to four photos of the

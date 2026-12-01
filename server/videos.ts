@@ -203,16 +203,18 @@ async function rerun(env: Env, user: DbUser, video: any, spec: Spec, key: string
   const credits = video.video_asset ? specCredits(spec, false, undefined, before) : await newVideoCredits(env, user.id, spec);
   if (credits > 0) canCreate(a, credits);
   // The free redos this run gives are recorded with the video: one per scene (a video never made has none).
+  let redos = 0;
   if (video.video_asset && !isHighlight(spec) && !isHighlight(before)) {
     const given = freeRedos(spec, before).keys;
-    if (Object.keys(given).length) spec = { ...spec, redone: { ...before.redone, ...given } };
+    redos = Object.keys(given).length;
+    if (redos) spec = { ...spec, redone: { ...before.redone, ...given } };
   }
   const runId = uid(), t = now();
   try {
     await env.DB.batch([
       env.DB.prepare(
         "INSERT INTO runs(id,user_id,video_id,window_id,idempotency_key,kind,credits,status,payload,created_at,updated_at) VALUES (?,?,?,?,?,'video',?,'queued',?,?,?)",
-      ).bind(runId, user.id, video.id, a.window, key, credits, JSON.stringify({ revision: video.revision + 1, watermark: a.plan === "free" }), t, t),
+      ).bind(runId, user.id, video.id, a.window, key, credits, JSON.stringify({ revision: video.revision + 1, watermark: a.plan === "free", ...(redos && { redos }) }), t, t),
       env.DB.prepare("UPDATE videos SET spec=?,hook=?,caption=?,title=?,render_status='queued',render_error=NULL,revision=revision+1,updated_at=? WHERE id=?")
         .bind(JSON.stringify(spec), specHook(spec).slice(0, 300), spec.caption, spec.title, t, video.id),
     ]);

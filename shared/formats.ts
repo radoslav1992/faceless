@@ -467,13 +467,19 @@ export function specHook(spec: Spec) {
   if (isHighlight(spec)) return spec.headline?.text || spec.title || spec.topic || "Clip";
   return storyScript(spec.scenes).split(/(?<=[.!?…])\s/)[0] || spec.topic || "";
 }
+/** A value with every object's keys in order: two specs that say the same compare equal however they were put together. */
+const ordered = (v: unknown): unknown => Array.isArray(v) ? v.map(ordered)
+  : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, ordered((v as Record<string, unknown>)[k])])) : v;
 /**
  * The parts of a spec that change the picture or sound; edits elsewhere (caption, hashtags, title, a clip's moment
- * note, the moment it was last paid for) need no new render.
+ * note, the moment it was last paid for) need no new render. Compared as text, with the keys in order: a run writes
+ * a scene's new picture at the end of the scene, the editor sends it where the schema has it.
  */
 export function visualPart(spec: Spec) {
   const { caption: _c, hashtags: _h, title: _t, topic: _o, ...rest } = spec;
+  // Which scenes had their free redo is the server's bookkeeping, not something the video shows.
+  if ("redone" in rest) delete (rest as Partial<StorySpec>).redone;
   if ("moment" in rest) delete (rest as Partial<HighlightSpec>).moment;
   if ("paid" in rest) delete (rest as Partial<HighlightSpec>).paid;
-  return JSON.stringify(rest);
+  return JSON.stringify(ordered(rest));
 }

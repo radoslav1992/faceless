@@ -27,9 +27,10 @@ export const BILLING_EVENT_DAYS = 90;
 export const CHECKOUT_INTENT_DAYS = 7;
 export const ABANDONED_CONSENT_DAYS = 30;
 
-// What a finished run keeps in `payload`: the video's revision and whether it carried the trial's watermark; anything
-// else written for the AI is the person's text and goes.
-const KEPT_PAYLOAD = ["revision", "watermark"];
+// What a finished run keeps in `payload`: the video's revision, whether it carried the trial's watermark and how many
+// scenes it made again for free (the credit history says so); anything else written for the AI is the person's text
+// and goes.
+const KEPT_PAYLOAD = ["revision", "watermark", "redos"];
 const keptPayload = `CASE WHEN json_valid(payload) THEN json_patch('{}',json_object(${KEPT_PAYLOAD.map((k) => `'${k}',json_extract(payload,'$.${k}')`).join(",")})) ELSE '{}' END`;
 
 export async function applyRetention(e: Env, t = now()) {

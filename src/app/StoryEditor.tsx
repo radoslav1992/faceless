@@ -1,8 +1,8 @@
 import { SITE } from "../../shared/site";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Clapperboard, Film, Image as ImageIcon, Library, Merge, RefreshCw, Scissors, Sparkles, Star, Trash2, Type, Wand2 } from "lucide-react";
-import { api, fileUrl, useAuth, useAvatars, useVoices, type Asset, type LibraryItem } from "../lib";
-import { Switch } from "../ui";
+import { api, errorText, fileUrl, post, useAuth, useAvatars, useVoices, type Asset, type LibraryItem } from "../lib";
+import { Switch, useToast } from "../ui";
 import { CaptionStylePicker, EditorSection } from "./CaptionPickers";
 import { LibraryPicker, MediaPicker, PlayButton, useOfferedVoice, usePreviewAudio, VoiceSelect } from "./pickers";
 import { StoryPreview, type ScenePicture } from "./StoryPreview";
@@ -238,6 +238,52 @@ export function StoryEditor({ spec, onChange, initial, before, upload, renderedS
 }
 
 /** The selected scene: its words (key words, split), its picture (source, description, price), its way in and its sound. */
+/**
+ * Other ways to open the video (POST /api/story/hooks, free): three first lines from other angles, and the line there
+ * was, to go back to. Shown on scene 1 of a narrated video; a film's line is said in its shot.
+ */
+function Openings({ spec, onPick }: { spec: StorySpec; onPick: (text: string) => void }) {
+  const toast = useToast();
+  const [options, setOptions] = useState<string[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  // The line there was when the openings were asked for.
+  const [own, setOwn] = useState("");
+  const current = spec.scenes[0]?.text ?? "";
+  const ask = async () => {
+    if (busy || !current.trim()) return;
+    setBusy(true);
+    try {
+      const r = await post<{ hooks: string[] }>("/story/hooks", { texts: spec.scenes.map((s) => s.text).filter((t) => t.trim()), language: spec.language });
+      if (!options) setOwn(current);
+      setOptions(r.hooks);
+    } catch (e) {
+      toast(errorText(e), "bad");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="stack openings" style={{ gap: 8 }}>
+      <div className="row wrap" style={{ gap: 8, alignItems: "center" }}>
+        <button type="button" className="btn sm" disabled={busy || !current.trim()} onClick={() => void ask()}>
+          {busy ? <span className="spinner" aria-hidden="true" /> : <Sparkles size={14} aria-hidden="true" />} {options ? "Other openings again" : "Try other openings"}
+        </button>
+        <span className="hint">People decide in the first two seconds. Free.</span>
+      </div>
+      {options && (
+        <div className="stack" style={{ gap: 6 }} role="group" aria-label="Openings to choose from">
+          {[...options, ...(own && !options.includes(own) ? [own] : [])].map((text) => (
+            <button key={text} type="button" className="opening" aria-pressed={text === current} onClick={() => onPick(text)}>
+              <span translate="no">{text}</span>
+              {text === own && <span className="chip">Yours</span>}
+            </button>
+          ))}
+          {narrationCurrent(spec) && <span className="hint">Choosing another one records the voice again (see the price below).</span>}
+        </div>
+      )}
+    </div>
+  );
+}
 function SceneInspector({ spec, index, scene, seconds, known, onChange, pick, onSplit, onMerge, onDelete, initial, before, allClips, presenter, sounds, onSpec }: {
   spec: StorySpec; index: number; scene: StoryScene; seconds: number; known: Record<string, Known>; initial: boolean; before?: StorySpec;
   /** The library's sound effects; `onSpec` changes the whole video (adding a sound switches sound effects on). */
@@ -286,6 +332,7 @@ function SceneInspector({ spec, index, scene, seconds, known, onChange, pick, on
           {shot && <span className="hint">{scene.speaker ? `${scene.speaker} says this in the shot` : "Said off screen in the shot"}{taken ? `: new words make the shot again (${creditsLabel(takePrice)}).` : "."}</span>}
         </label>
       ) : <span className="small strong-label">Words (from your recording)</span>}
+      {voice && index === 0 && !shot && !dubbed && <Openings spec={spec} onPick={(text) => onChange({ text, keys: scene.keys.filter((k) => textWords(text).some((w) => normWord(w) === normWord(k))) })} />}
       {voice && (
         <label className="field"><span className="small">Tone of voice</span>
           <select className="select" value={scene.tone} onChange={(e) => onChange({ tone: e.target.value as StoryScene["tone"] })}>

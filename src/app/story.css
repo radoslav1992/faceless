@@ -104,3 +104,9 @@
 
 /* A button whose label may need two lines in the narrow inspector. */
 .btn.wrap { white-space: normal; text-align: left; justify-content: flex-start; border-radius: 14px; }
+
+/* Other openings for scene 1: each a line to tap. */
+.opening { display: flex; gap: 8px; align-items: center; justify-content: space-between; width: 100%; text-align: left; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: inherit; font: inherit; font-size: 14px; line-height: 1.4; cursor: pointer; }
+.opening:hover { border-color: var(--brand-line); }
+.opening[aria-pressed="true"] { border-color: var(--green); background: var(--brand-soft); }
+.opening .chip { flex: none; }
