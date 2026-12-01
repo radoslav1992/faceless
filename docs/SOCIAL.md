@@ -200,6 +200,60 @@ never creates a second video. Videos are posted as Shorts (vertical, at most 3 m
 scheduling): the description ends with `#Shorts` and the link is `https://youtube.com/shorts/<id>`. "Post privately"
 sends `privacyStatus: private`, and the creator's "made for kids" answer goes in `selfDeclaredMadeForKids`. A Google account without a YouTube channel gets "Create a YouTube channel…".
 
+## Submitting TikTok and Instagram for review: a checklist
+
+Until a network approves the app, only administrators can connect it (everyone else reads "coming soon"). Each site
+is its own app on each network (its own domain, name, logo, terms and redirect URI): do one site first, then repeat.
+The reviewers read English: on the Bulgarian site, add English captions to the recordings and write the descriptions
+in English. Requirements move; read the network's current review page before submitting (checked December 2026).
+
+**Before either**: the site's Terms and Privacy pages are public; an administrator account on the site has one made
+video ready to post; `TOKEN_ENCRYPTION_KEY` is set.
+
+### TikTok (drafts first)
+
+Ask for drafts first (`user.info.basic`, `video.upload`): it needs the normal app review only. Direct Post needs a
+further audit and UI the app does not have yet (see "Open items").
+
+1. developers.tiktok.com → the app → fill in the basics: icon, name (the site's, no "TikTok" in it), category,
+   description, the Terms and Privacy URLs, platform Web with the site's URL.
+2. Products: **Login Kit** (redirect URI `${SITE_URL}/api/accounts/callback/tiktok`) and **Content Posting API** with
+   Direct Post left off. Scopes: `user.info.basic`, `video.upload`.
+3. An app never approved before records its demo in the **Sandbox**: create one in the app, add your own TikTok
+   account as a target user, and set the sandbox's client key and secret as `TIKTOK_CLIENT_KEY` /
+   `TIKTOK_CLIENT_SECRET` on the Worker (TikTok stays closed to customers meanwhile).
+4. Record one video of the whole flow, the site's address visible in the browser: sign in → Channels → **Connect
+   TikTok** → TikTok's permission screen → back on Channels with the account listed → open a made video → Publish →
+   tick the TikTok account → post → the video's page says the draft is in the TikTok inbox → on the phone, the
+   notification and the draft in TikTok. At most 5 videos, 50 MB each.
+5. In the submission, say for each scope what it is for: `user.info.basic` shows which account is connected;
+   `video.upload` sends a video the person made in the app to their TikTok inbox, where they add the caption, choose
+   who sees it and post it themselves. Say that people make their own videos and each posts to their own account.
+6. Submit. When it is approved, put the production key and secret on the Worker, add `tiktok` to `SOCIAL_OPEN`, and
+   connect and post once yourself.
+
+### Instagram (Meta)
+
+1. developers.facebook.com → the app (use case "Manage messaging & content on Instagram") → Instagram → "API setup
+   with Instagram business login": the redirect URI `${SITE_URL}/api/accounts/callback/instagram`, and the app ID and
+   secret as `INSTAGRAM_APP_ID` / `INSTAGRAM_APP_SECRET`.
+2. App settings → Basic: icon (1024 px), Privacy Policy URL, Terms URL, category, and **User data deletion**: the
+   Privacy page (it says how an account and its data are deleted: Settings › Delete account, or disconnecting the
+   channel).
+3. Add your own Instagram **professional** account as an Instagram tester of the app, and accept the invitation in
+   Instagram (Settings → Apps and websites → Tester invites).
+4. Use every permission once, as an administrator on the site: connect the account (`instagram_business_basic`),
+   post a video as a Reel (`instagram_business_content_publish`), and wait until its views show on the video's page
+   (`instagram_business_manage_insights`). Meta lets a permission be requested only after a successful call with it.
+5. **Business verification** (Meta Business settings → Security centre): the company's documents. It can take days;
+   start it first.
+6. App Review → request **Advanced Access** for the three permissions. For each: what it is used for, in a sentence
+   or two, and a screen recording that shows it (connecting; posting a Reel and the Reel on Instagram; the views on
+   the video's page). Ask for nothing else: unneeded permissions are a common reason for rejection. Answer the data
+   handling questions as the Privacy page says.
+7. When it is approved, switch the app to **Live**, add `instagram` to `SOCIAL_OPEN`, and connect and post once
+   yourself.
+
 ## Post stats
 
 The cron reads the stats of videos published in the last 30 days: first about 30 minutes after publishing, every 3
