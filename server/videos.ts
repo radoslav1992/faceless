@@ -286,8 +286,8 @@ videos.post("/", async (c) => {
  * The browser never sets the recorded voice, the presenter's video, a clip's tracking or the moment it was paid for:
  * only the server's runs do.
  */
-function stripGenerated(spec: Spec): Spec {
-  const { generated: _g, presented: _p, tracked: _t, paid: _m, redone: _r, ...rest } = spec as Spec & { generated?: unknown; presented?: unknown; tracked?: unknown; paid?: unknown; redone?: unknown };
+export function stripGenerated(spec: Spec): Spec {
+  const { generated: _g, presented: _p, tracked: _t, paid: _m, redone: _r, translationOf: _o, ...rest } = spec as Spec & { generated?: unknown; presented?: unknown; tracked?: unknown; paid?: unknown; redone?: unknown; translationOf?: unknown };
   return rest as Spec;
 }
 /**
@@ -296,12 +296,14 @@ function stripGenerated(spec: Spec): Spec {
  * moment was kept takes its stored one, so a chain of edits starting from it is priced against one moment too.
  */
 function serverParts(stored: Spec, next: Spec) {
-  const s = stored as Spec & { generated?: unknown; presented?: unknown; tracked?: unknown; redone?: unknown };
+  const s = stored as Spec & { generated?: unknown; presented?: unknown; tracked?: unknown; redone?: unknown; translationOf?: unknown };
   const presenter = !isHighlight(next) && !!next.presenter;
   return {
     ...(s.generated ? { generated: s.generated } : {}), ...(s.presented && presenter ? { presented: s.presented } : {}), ...(s.tracked ? { tracked: s.tracked } : {}),
     // The scenes that had their free redo (shared/formats.ts freeRedos).
     ...(s.redone ? { redone: s.redone } : {}),
+    // A translation stays one (it is priced as an edit, whatever becomes of it).
+    ...(s.translationOf ? { translationOf: s.translationOf } : {}),
     ...(isHighlight(stored) ? { paid: paidMoment(stored) } : {}),
   };
 }

@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, Check, Copy, Download, RotateCcw, Send, Trash2, X } from "lucide-react";
+import { ArrowLeft, Check, Copy, Download, Languages, RotateCcw, Send, Trash2, X } from "lucide-react";
 import { del, errorText, fileUrl, newKey, post, put, useApi, useAuth, usePoll, when, type Account, type Publication, type Video } from "../lib";
 import { useToast } from "../ui";
 import { ConfirmDialog } from "./pickers";
 import { VideoEditor } from "./EditVideo";
+import { TranslateDialog } from "./Translate";
 import { HighlightEditor } from "./clip-editor";
 import { MadeForKids, PlatformBadge, PublicationLine, StatusChip, making, phaseText } from "./video-ui";
 import { specCredits, visualPart, type HighlightSpec, type Spec, type StorySpec } from "../../shared/formats";
@@ -132,6 +133,7 @@ export function VideoPage() {
   const [spec, setSpec] = useState<Spec | null>(null);
   const [saving, setSaving] = useState(false);
   const [confirm, setConfirm] = useState(false);
+  const [translating, setTranslating] = useState(false);
   const [key, setKey] = useState(newKey);
   usePoll(() => { void reload(); }, 5000, !!video && making(video));
   // The editor starts from the stored spec, and again whenever a run changed it (a new revision).
@@ -191,6 +193,7 @@ export function VideoPage() {
               <button type="button" className="btn primary" onClick={() => review("approve")}><Check size={16} aria-hidden="true" /> Approve</button>
             </>
           )}
+          {video.videoAssetId && video.renderStatus === "ready" && video.spec?.format === "story" && <button type="button" className="btn" onClick={() => setTranslating(true)}><Languages size={16} aria-hidden="true" /> Translate</button>}
           {video.videoAssetId && video.renderStatus === "ready" && <a className="btn" href={`${fileUrl(video.videoAssetId)}?download=1`}><Download size={16} aria-hidden="true" /> Download</a>}
           <button type="button" className="btn ghost danger" onClick={() => setConfirm(true)} aria-label="Delete video"><Trash2 size={16} aria-hidden="true" /></button>
         </div>
@@ -222,6 +225,7 @@ export function VideoPage() {
           ? <HighlightEditor spec={spec} onChange={(next: HighlightSpec) => setSpec(next)} />
           : <VideoEditor spec={spec} onChange={(next: StorySpec) => setSpec(next)} initial={false} before={video.videoAssetId && video.spec?.format === "story" ? (video.spec as StorySpec) : undefined} renderedSeconds={video.duration || undefined} creditsLeft={user ? Math.max(0, user.limit - user.used) : null} />)}
       </section>
+      {translating && <TranslateDialog video={video} onClose={() => setTranslating(false)} />}
       {confirm && (
         <ConfirmDialog title="Delete this video?" onClose={() => setConfirm(false)} onConfirm={async () => { await del(`/videos/${video.id}`); navigate("/app/videos"); }}>
           <p>The video and its files are deleted. Posts already published stay on {Object.values(platforms).map((p) => p.name).join(", ")}; scheduled ones are canceled.</p>

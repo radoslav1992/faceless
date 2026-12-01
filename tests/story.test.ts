@@ -15,7 +15,7 @@ import { AD_CLIP_QUALITY, adCredits, adSpec, ONE_SHOT_SOUND, oneShotModels, oneS
 import { PEOPLE_PHOTOS_OPEN, PEOPLE_RULE } from "../shared/people";
 import { lipSyncSpec, shotSeconds, shotsSpec, takeKey, takeOf, voiceSampleText } from "../shared/drama";
 import { SCRIBE_URL } from "../server/speech";
-import { filmClock, estimatedSeconds, narrationCurrent, pendingMedia, pictureSheets, referencedAssets, redoKey, specCredits, specSchema, storySpec, FREE_REDO_SCENES, type StorySpec } from "../shared/formats";
+import { filmClock, estimatedSeconds, narrationCurrent, pendingMedia, pictureSheets, referencedAssets, redoKey, specCredits, specSchema, storySpec, translatable, FREE_REDO_SCENES, type StorySpec } from "../shared/formats";
 import {
   AUTO_TRANSITIONS, characterSheetKey, clipFor, estimatedTimings, mergeScenes, moveEdge, narrationKey, placeOf, splitScene, toggleKey, resolveTransition, scenePrompt, scenesFromCounts, splitScenes, storyScript, storySegments,
   storyStyleIds, storyStyles, storyTiming, textWords, timedScript, transitionInfo, transitionKinds, voicedScript, FPS, STORY_MAX_SCENES,
@@ -24,6 +24,7 @@ import { captionTimeline } from "../shared/caption-scene";
 import { alignmentWords, keyWordIndex, styledCaptions, titleCase, type CaptionWord } from "../shared/captions";
 import { CLIP_CREDITS, pictureCredits, videoCredits, voiceCredits } from "../shared/credits";
 import { applyRetention } from "../server/retention";
+import { acceptTranslation } from "../server/translate";
 import { SCENE_SOUND_TAIL, SOUND_VOLUME, WHOOSH_LEAD } from "../shared/sounds";
 
 // Narrated videos (shared/story.ts): scenes on the voiceover's clock, their pictures, transitions centred on scene
@@ -1050,6 +1051,88 @@ describe("narrated videos in the content run", () => {
     forged.title = "Renamed";
     await call(worker, env, "PUT", `/api/videos/${created.data.id}`, { spec: forged, idempotencyKey: crypto.randomUUID() }, user.cookie);
     expect(Object.keys((await read()).spec.redone)).toHaveLength(3);
+  });
+
+  it("translates a made video: the same pictures, copied, the words said again in the other language, for the voice's price", async () => {
+    const { env, sqlite, user, spec, used, run } = await setup();
+    const calls = providers();
+    const created = await call(worker, env, "POST", "/api/videos", { spec: { ...spec, title: "Three hearts", caption: "Octopus facts.", hashtags: ["ocean"] }, idempotencyKey: crypto.randomUUID() }, user.cookie);
+    await run();
+    const source = (await call(worker, env, "GET", `/api/videos/${created.data.id}`, undefined, user.cookie)).data.video;
+    expect(source.renderStatus).toBe("ready");
+    expect(translatable(source.spec)).toBeNull();
+    // The writer's translation: every scene, as long as the original (the same number of words here).
+    const spanish = (text: string) => text.split(" ").map((w, n) => `${n ? "pulpo" : "Los"}${/[.,]$/.test(w) ? w.slice(-1) : ""}`).join(" ");
+    let answer: any = {
+      title: "Tres corazones", headline: "", caption: "Datos del pulpo.", hashtags: ["#océano", "mar azul"],
+      scenes: source.spec.scenes.map((s: any, n: number) => ({ id: `s${n + 1}`, text: spanish(s.text), keys: ["pulpo", "missing"] })),
+    };
+    const asked: any[] = [];
+    env.AI.run = async (_model: string, request: any) => { asked.push(request); return { status: "completed", output_text: JSON.stringify(answer) }; };
+    const translated = await call(worker, env, "POST", `/api/videos/${source.id}/translation`, { language: "es" }, user.cookie);
+    expect(translated.status).toBe(200);
+    const { translation, credits } = translated.data;
+    expect(asked[0].instructions).toContain("from English into Spanish");
+    expect(JSON.parse(asked[0].input).scenes).toEqual(source.spec.scenes.map((s: any, n: number) => ({ id: `s${n + 1}`, text: s.text })));
+    // Its words, its key words (only those in the words), its title and tags; the price is the new voice's alone.
+    expect(translation).toMatchObject({ language: "es", title: "Tres corazones", caption: "Datos del pulpo.", hashtags: ["océano", "marazul"] });
+    expect(translation.scenes.map((s: any) => [s.text, s.keys])).toEqual(source.spec.scenes.map((s: any) => [spanish(s.text), ["pulpo"]]));
+    expect(credits).toBe(voiceCredits(translation.scenes.map((s: any) => s.text).join(" ")));
+    expect(credits).toBeLessThan(created.data.credits);
+    // Nothing was made or charged by translating.
+    expect((sqlite.prepare("SELECT COUNT(*) AS n FROM videos").get() as any).n).toBe(1);
+    // Another price than the one shown is refused; so are the video's own language and a translation of other scenes.
+    const make = (body: Record<string, unknown>) => call(worker, env, "POST", `/api/videos/${source.id}/translate`, { translation, credits, idempotencyKey: crypto.randomUUID(), ...body }, user.cookie);
+    expect((await make({ credits: credits + 1 })).status).toBe(409);
+    expect((await make({ translation: { ...translation, language: "en" } })).status).toBe(400);
+    expect((await make({ translation: { ...translation, scenes: translation.scenes.slice(1) } })).status).toBe(400);
+    expect((sqlite.prepare("SELECT COUNT(*) AS n FROM media_assets WHERE video_id IS NULL AND kind LIKE 'ai_%'").get() as any).n).toBe(0);
+    // Made: a new video, charged the voice.
+    const spent = used(), before = calls.length, key = crypto.randomUUID();
+    const made = await make({ idempotencyKey: key });
+    expect(made.status).toBe(201);
+    expect(made.data.credits).toBe(credits);
+    expect(used() - spent).toBe(credits);
+    expect((await make({ idempotencyKey: key })).data.id).toBe(made.data.id);
+    await run();
+    const copy = (await call(worker, env, "GET", `/api/videos/${made.data.id}`, undefined, user.cookie)).data.video;
+    expect(copy.renderStatus).toBe("ready");
+    expect(copy).toMatchObject({ title: "Tres corazones", caption: "Datos del pulpo.", hashtags: ["#océano", "#marazul"], seriesId: null });
+    expect(copy.spec).toMatchObject({ language: "es", translationOf: source.id, style: source.spec.style, subject: source.spec.subject });
+    expect(copy.spec.scenes.map((s: any) => s.text)).toEqual(translation.scenes.map((s: any) => s.text));
+    expect(copy.spec.scenes.map((s: any) => [s.description, s.source])).toEqual(source.spec.scenes.map((s: any) => [s.description, s.source]));
+    // Only the voice was made, in Spanish: no picture, no clip.
+    const since = calls.slice(before).filter((c) => c.method === "POST");
+    expect(since.filter((c) => c.url.startsWith("https://queue.fal.run/"))).toEqual([]);
+    const speech = since.filter((c) => c.url.includes("/v1/text-to-speech/"));
+    expect(speech).toHaveLength(1);
+    expect(speech[0].body).toMatchObject({ language_code: "es" });
+    expect(speech[0].body.text).toContain("Los pulpo");
+    // Its pictures, clip and reference sheets are its own copies: other files with the same bytes.
+    const files = (video: string) => sqlite.prepare("SELECT id,kind,object_key,json_extract(meta,'$.sheet') AS sheet FROM media_assets WHERE video_id=? AND kind IN ('ai_image','ai_clip') ORDER BY kind,name,bytes").all(video) as any[];
+    const mine = files(made.data.id), theirs = files(source.id);
+    expect(mine.map((f) => [f.kind, f.sheet])).toEqual(theirs.map((f) => [f.kind, f.sheet]));
+    expect(mine.some((f) => f.sheet)).toBe(true);
+    expect(mine.filter((f) => theirs.some((t) => t.id === f.id || t.object_key === f.object_key))).toEqual([]);
+    const ids = (s: any) => s.scenes.flatMap((x: any) => [x.imageId, x.clipId]).filter(Boolean);
+    expect(ids(copy.spec)).toHaveLength(ids(source.spec).length);
+    expect(ids(copy.spec).every((id: string) => mine.some((f) => f.id === id))).toBe(true);
+    // The source can go: the translation keeps its files, and is made again from them.
+    await call(worker, env, "DELETE", `/api/videos/${source.id}`, undefined, user.cookie);
+    expect(files(made.data.id)).toHaveLength(mine.length);
+    for (const f of mine) expect(await env.MEDIA.get(f.object_key)).toBeTruthy();
+    // It was never a new video: made again before it was ever made, it would still cost only what it lacks.
+    expect(specCredits({ ...copy.spec, generated: undefined }, true)).toBe(credits);
+    // A translation that isn't one of this video is not accepted; a recording of the owner's can't be translated.
+    expect(acceptTranslation({ ...answer, scenes: answer.scenes.slice(1) }, copy.spec, "de")).toBeNull();
+    expect(acceptTranslation({ ...answer, scenes: answer.scenes.map((s: any) => ({ ...s, id: "x" })) }, copy.spec, "de")).toBeNull();
+    expect(translatable({ ...copy.spec, narration: { kind: "upload", assetId: crypto.randomUUID() } })).toMatch(/own recording/);
+    expect(translatable({ ...copy.spec, scenes: copy.spec.scenes.map((s: any, n: number) => (n ? s : { ...s, imageId: undefined })) })).toMatch(/Make the video first/);
+    // Nothing usable from the writer is said so; someone else's video is not found.
+    answer = { title: "x", scenes: [] };
+    expect((await call(worker, env, "POST", `/api/videos/${made.data.id}/translation`, { language: "de" }, user.cookie)).status).toBe(503);
+    const other = signedIn(sqlite);
+    expect((await call(worker, env, "POST", `/api/videos/${made.data.id}/translation`, { language: "de" }, other.cookie)).status).toBe(404);
   });
 
   it("offers three other openings for a video's first line, in its language, from the script alone", async () => {

@@ -21,6 +21,7 @@ import { calls } from "./calls";
 import { settings } from "./routes/settings";
 import { admin } from "./routes/admin";
 import { videos } from "./videos";
+import { translations } from "./translate";
 import { series } from "./series";
 import { story } from "./story";
 import { media, uploadInputs } from "./media";
@@ -126,6 +127,7 @@ app.use("/api/*", async (c, next) => {
 app.route("/api/billing", billing);
 app.route("/api/series", series);
 app.route("/api/videos", videos);
+app.route("/api/videos", translations);
 app.route("/api/story", story);
 app.route("/api/media", media);
 app.route("/api/highlights", highlights);

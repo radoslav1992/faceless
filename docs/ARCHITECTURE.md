@@ -150,6 +150,19 @@ what a client sends), so the next redo of that scene is priced as any new pictur
 is a new scene. A redo given in a run that failed is still free in the next. Not for product ads (their pictures
 and shots are priced by the ad's film model) or the character sheet. The editor says so on the buttons and shows the free redos in the price.
 
+**A translation** (`server/translate.ts`, the Video page's **Translate**). A made video in another language is a new
+video with the same pictures and clips and the words said again. `POST /api/videos/:id/translation` asks the writer
+for the words in the language (every scene in its order, about as long to say, key words from the new words; the
+title, headline, caption and hashtags) and answers with them and the price: free, nothing is made.
+`POST /api/videos/:id/translate` takes the words back with the price shown (another price is refused), copies the
+source's own pictures, clips and reference sheets into files of the new video (each video owns its files, so deleting
+or changing one never breaks the other; the copies count towards the owner's storage) and creates the video. Its spec
+carries `translationOf` (the server's field), and `specCredits` prices such a spec as an edit even before it is first
+made: it pays for what it makes, the new voice (1 credit per started 30 seconds). `translatable` (`shared/formats.ts`)
+says which videos can be: narrated by the AI voice, made, with nothing on screen saying the words (no film shots, no
+presenter, no ad filmed in one shot, no clip of a long video). The voice is the same one: it speaks the language it is
+given.
+
 **The credit history** (`creditHistory` in `server/billing.ts`, `GET /api/billing/history`, Billing). Every line is
 read from what is stored anyway, nothing is written for it: the runs (what each reserved, `refunded` when it failed
 and the trigger gave the credits back, `working` while it runs, free ones too; a run's payload keeps `redos`, how many

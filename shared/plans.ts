@@ -143,6 +143,7 @@ export const tariffs: readonly { name: string; text: string }[] = [
   { name: "On-screen presenter", text: `An AI presenter speaking your video's narration: ${PRESENTER_CREDITS.regular} credit per ${PRESENTER_SECONDS} seconds of narration, or ${PRESENTER_CREDITS.high} in high quality. Optional.` },
   { name: "New pictures", text: `1 credit per ${PICTURES_PER_CREDIT} pictures redone in a made video.` },
   { name: "New narration", text: `1 credit per started ${NARRATION_SECONDS_PER_CREDIT} seconds when you change the words of a made video. Your own recording is free.` },
+  { name: "Translation", text: `A made video in another language costs only its new narration: 1 credit per started ${NARRATION_SECONDS_PER_CREDIT} seconds. Its pictures and clips are kept.` },
   { name: "Clips from your videos", text: `1 credit per started ${HIGHLIGHT_SECONDS_PER_CREDIT} seconds of each clip: cut, framed on the speaker and captioned.` },
   { name: "Long videos", text: `Videos up to 10 minutes are transcribed for free; longer ones (up to 2 hours, on paid plans) cost 1 credit per started ${SPEECH_CREDIT_SECONDS / 60} minutes.` },
   { name: "Editing", text: "Subtitles, music, sound effects, transitions, timing, layouts and text changes are free." },

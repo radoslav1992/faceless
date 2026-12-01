@@ -110,6 +110,12 @@ export const storySpec = z.object({
    * the server: the browser never sets it.
    */
   redone: z.record(z.string().max(40), z.array(z.enum(["image", "clip"])).max(2)).optional(),
+  /**
+   * The video this one is a translation of (translatable, server/translate.ts): the same pictures and clips with the
+   * words in another language. It was never a new video, so it is priced as an edit even before it is first made
+   * (specCredits). Kept by the server: the browser never sets it.
+   */
+  translationOf: uuid.optional(),
   /** Server-owned: the presenter's video, made for `key` (presenterKey: the avatar, its quality and the words) from the recording `voiceAssetId`. */
   presented: z.object({ key: z.string().max(300), assetId: uuid, voiceAssetId: uuid }).optional(),
   /** Post text (TikTok description, Instagram caption, YouTube description). */
@@ -414,6 +420,8 @@ export function specCredits(spec: Spec, initial: boolean, seconds?: number, befo
   }
   const all = pendingMedia(spec);
   const presenter = spec.presenter && presenterNeeded(spec) ? presenterCredits(spokenSeconds(spec), spec.presenter.quality) : 0;
+  // A translation has its pictures from the video it translates: it pays for what it makes, the new voice.
+  if (spec.translationOf) initial = false;
   if (initial) return videoCredits(seconds ?? spokenSeconds(spec)) + all.filter((m) => m.kind === "clip").reduce((n, m) => n + pendingClipCredits(m), 0) + presenter;
   // An edit of a made video: what it makes again, less each scene's free redo. (pendingMedia makes its list anew each
   // time, so the free ones are told by where they are.)
@@ -438,6 +446,19 @@ export function estimatedSeconds(spec: Spec) {
   if (isHighlight(spec)) return spokenSeconds(spec);
   if (filmClock(spec)) return spokenSeconds(spec);
   return spokenSeconds(spec) + (narrationCurrent(spec) && spec.generated?.words.length ? 0.3 : 0.5);
+}
+/**
+ * Why a video can't be translated into another language, or null when it can: its pictures and clips are kept and
+ * only the words are said again, so the words must be the AI voice's and nothing on screen may say them.
+ */
+export function translatable(spec: Spec): string | null {
+  if (isHighlight(spec)) return "A clip of a long video can't be translated: the people in it speak.";
+  if (spec.narration.kind !== "voice") return "This video is narrated by your own recording, which can't be translated.";
+  if (spec.scenes.some((s) => s.acted || s.lipSync || s.cutaway)) return "A film's lines are said in its shots, so it can't be translated.";
+  if (spec.presenter) return "A video with a presenter can't be translated yet.";
+  if (spec.product && oneShotOf(spec.product.model)) return "An ad filmed in one shot can't be translated yet.";
+  if (pendingMedia(spec).length) return "Make the video first: a translation uses its pictures.";
+  return null;
 }
 /** All of the owner's media asset IDs a spec references, for ownership checks. */
 export function referencedAssets(spec: Spec): string[] {
