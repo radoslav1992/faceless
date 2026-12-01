@@ -7,27 +7,28 @@ import { aiJson, clean, writerModel } from "./ai";
 import type { CaptionWord } from "../shared/captions";
 import { plainText } from "../shared/story";
 import { graphicSchema, DEFAULT_GRAPHICS_COLOR, GRAPHICS_MAX, LIST_ITEMS_MAX, type Graphic, type Graphics } from "../shared/graphics";
+import { hasIcon, iconLibrary } from "../shared/icons";
 
 /** Words a clip needs for graphics to be planned from it. */
 export const GRAPHICS_MIN_WORDS = 12;
 const planJson = {
   type: "object", additionalProperties: false, required: ["title", "steps", "lists", "terms"],
   properties: {
-    title: { type: "object", additionalProperties: false, required: ["text", "accent"], properties: { text: { type: "string" }, accent: { type: "string" } } },
+    title: { type: "object", additionalProperties: false, required: ["text", "accent", "icon"], properties: { text: { type: "string" }, accent: { type: "string" }, icon: { type: "string" } } },
     steps: { type: "array", maxItems: 6, items: {
       type: "object", additionalProperties: false, required: ["n", "label", "from", "to"],
       properties: { n: { type: "integer" }, label: { type: "string" }, from: { type: "integer" }, to: { type: "integer" } },
     } },
     lists: { type: "array", maxItems: 3, items: {
-      type: "object", additionalProperties: false, required: ["heading", "full", "from", "to", "items"],
+      type: "object", additionalProperties: false, required: ["heading", "icon", "full", "from", "to", "items"],
       properties: {
-        heading: { type: "string" }, full: { type: "boolean" }, from: { type: "integer" }, to: { type: "integer" },
-        items: { type: "array", maxItems: LIST_ITEMS_MAX, items: { type: "object", additionalProperties: false, required: ["text", "at"], properties: { text: { type: "string" }, at: { type: "integer" } } } },
+        heading: { type: "string" }, icon: { type: "string" }, full: { type: "boolean" }, from: { type: "integer" }, to: { type: "integer" },
+        items: { type: "array", maxItems: LIST_ITEMS_MAX, items: { type: "object", additionalProperties: false, required: ["text", "icon", "at"], properties: { text: { type: "string" }, icon: { type: "string" }, at: { type: "integer" } } } },
       },
     } },
     terms: { type: "array", maxItems: 4, items: {
-      type: "object", additionalProperties: false, required: ["text", "note", "full", "from", "to"],
-      properties: { text: { type: "string" }, note: { type: "string" }, full: { type: "boolean" }, from: { type: "integer" }, to: { type: "integer" } },
+      type: "object", additionalProperties: false, required: ["text", "note", "icon", "full", "from", "to"],
+      properties: { text: { type: "string" }, note: { type: "string" }, icon: { type: "string" }, full: { type: "boolean" }, from: { type: "integer" }, to: { type: "integer" } },
     } },
   },
 };
@@ -40,7 +41,9 @@ const INSTRUCTIONS =
   "steps: only when the speaker goes through numbered or clearly separate points (first, second; step one; three things). One per point: `n` from 1 upwards; `label`: one word for what the points are (Step, Tip, Mistake, Reason: in the transcript's language), the same for all of them; `from`: the first word of the point; `to`: its last word. None when the talk is not built that way. " +
   "lists: when the speaker names 2 to 4 things in a row that belong together (kinds, costs, conditions, examples). `heading`: 1 or 2 words for what they are; `items`: each 1 to 4 words, close to how it is said, with `at`: the number of the word where that thing is first named; `from`: a word or two before the first thing; `to`: the last word of the sentence that names the last thing. `full`: true when the list is the main point of that part and the viewer need not see the speaker, else false (it is shown beside the speaker). " +
   "terms: a key term, number or name the viewer should remember, where the speaker defines or stresses it. `text`: 1 to 3 words; `note`: up to 6 words saying what it is or why it matters; `from`: the word where it is first said; `to`: the last word of that sentence. `full`: true for at most one, the most important of the video; else false. " +
-  "Lists and terms must not overlap each other in time, and the speaker must be seen between them. Fewer well-placed graphics are better than many: a 30-second talk has a title and two to four others, and a talk with nothing worth showing has only a title. Return ONLY JSON.";
+  "Lists and terms must not overlap each other in time, and the speaker must be seen between them. Fewer well-placed graphics are better than many: a 30-second talk has a title and two to four others, and a talk with nothing worth showing has only a title. " +
+  "icon (of the title, of a list and of each of its items, of a term): the id of the one icon of the library below that pictures it, exactly as written there, or an empty string when none clearly fits. An icon that fits makes a graphic; one that only half fits is worse than none, and no id may be made up. Within a list, give every item an icon or none. " +
+  `The icon library, as id (what it shows): ${iconLibrary.map((i) => `${i.id} (${i.label})`).join("; ")}. Return ONLY JSON.`;
 
 /** The transcript as the model reads it: a line per sentence, every word with its number. */
 export function numberedTranscript(words: CaptionWord[]) {
@@ -54,6 +57,8 @@ export function numberedTranscript(words: CaptionWord[]) {
   return lines.join("\n");
 }
 const r2 = (n: number) => Math.round(n * 100) / 100;
+/** An icon the model chose, when the library has it. */
+const iconOf = (value: unknown) => (hasIcon(value) ? value : "");
 const label = (value: unknown, max: number) => plainText(clean(value, max), max).replace(/^["'“”„«»]+|["'“”„«»]+$/g, "").replace(/[.]+$/, "").trim();
 /**
  * What the model planned, as graphics on the source's clock. Word numbers become moments (a graphic comes in just
@@ -76,7 +81,7 @@ export function acceptGraphics(value: unknown, words: CaptionWord[], start: numb
   if (text) {
     const first = words.findIndex((w, i) => /[.!?…]["»“”]?$/.test(w.text) || i >= 9);
     titleEnd = r2(Math.min(end, start + Math.min(3.8, Math.max(2.4, (words[Math.max(0, first)]?.end ?? start + 3) - start + 0.2))));
-    if (add({ kind: "title", start, end: titleEnd, text, accent: label(v.title?.accent, 60) })) titleEnd += 0.1; else titleEnd = start;
+    if (add({ kind: "title", start, end: titleEnd, text, accent: label(v.title?.accent, 60), icon: iconOf(v.title?.icon) })) titleEnd += 0.1; else titleEnd = start;
   }
   // Steps: one after another, each until the next begins.
   const steps = (Array.isArray(v.steps) ? v.steps : []).map((s) => ({ s, at: span(s?.from, s?.to) })).filter((x) => x.at).sort((x, y) => x.at!.start - y.at!.start).slice(0, 6);
@@ -88,12 +93,14 @@ export function acceptGraphics(value: unknown, words: CaptionWord[], start: numb
   const shown: { at: { start: number; end: number }; make: (at: { start: number; end: number }) => unknown; least: number }[] = [];
   for (const l of Array.isArray(v.lists) ? v.lists : []) {
     const at = span(l?.from, l?.to);
-    const items = (Array.isArray(l?.items) ? l.items : []).map((i: any) => ({ text: label(i?.text, 36), w: word(i?.at) })).filter((i: any) => i.text && i.w).slice(0, LIST_ITEMS_MAX);
+    const items = (Array.isArray(l?.items) ? l.items : []).map((i: any) => ({ text: label(i?.text, 36), w: word(i?.at), icon: iconOf(i?.icon) })).filter((i: any) => i.text && i.w).slice(0, LIST_ITEMS_MAX);
     if (!at || items.length < 2) continue;
+    // Icons on all of a list's items or on none: a list half with icons, half with dots, looks unfinished.
+    if (!items.every((i: any) => i.icon)) for (const i of items) i.icon = "";
     const last = Math.max(...items.map((i: any) => i.w.start));
     shown.push({
       at: { start: at.start, end: Math.max(at.end, Math.min(end, last + 1.6)) }, least: 2.5,
-      make: (t) => ({ kind: "list", ...t, heading: label(l.heading, 28), full: l.full === true, items: items.map((i: any) => ({ text: i.text, at: r2(Math.min(Math.max(t.start, i.w.start - 0.1), t.end)) })) }),
+      make: (t) => ({ kind: "list", ...t, heading: label(l.heading, 28), icon: iconOf(l.icon), full: l.full === true, items: items.map((i: any) => ({ text: i.text, icon: i.icon, at: r2(Math.min(Math.max(t.start, i.w.start - 0.1), t.end)) })) }),
     });
   }
   let full = false;
@@ -102,7 +109,7 @@ export function acceptGraphics(value: unknown, words: CaptionWord[], start: numb
     if (!at) continue;
     const whole: boolean = t.full === true && !full;
     if (whole) full = true;
-    shown.push({ at: { start: at.start, end: Math.max(at.end, Math.min(end, at.start + 2.2)) }, least: 1.8, make: (x) => ({ kind: "term", ...x, text: label(t.text, 24), note: label(t.note, 48), full: whole }) });
+    shown.push({ at: { start: at.start, end: Math.max(at.end, Math.min(end, at.start + 2.2)) }, least: 1.8, make: (x) => ({ kind: "term", ...x, text: label(t.text, 24), note: label(t.note, 48), icon: iconOf(t.icon), full: whole }) });
   }
   shown.sort((a, b) => a.at.start - b.at.start);
   let free = titleEnd;

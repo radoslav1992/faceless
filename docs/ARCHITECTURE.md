@@ -953,6 +953,15 @@ large. One brand colour for all of them.
 - **Drawn** with the captions' own items (`graphicScenes` → boxes, text and keyframes of `shared/caption-scene.ts`):
   the browser preview and the render show the same thing, under the captions. A full-screen graphic washes the
   footage in a dark shade of the colour. No new renderer operation.
+- **Icons**: a title card, a list (its heading and each item) and a key term can carry an icon of the **icon
+  library** (`shared/icons.ts`): 168 line icons in nine categories, each with the words it is found by. They are
+  Lucide's (ISC licence, the set the interface uses), turned by `scripts/build-icons.mjs` into path data of moves,
+  lines and cubic curves on a 24-unit grid. The browser strokes that as a canvas path; the renderer draws it as an
+  ASS drawing in which every stroke is traced there and back, so the shape has no inside and its border is the line
+  (`iconDrawing` in `server/caption-ass.ts`). The planner is given the library (ids and what each shows) and may
+  choose from it or leave an icon out; an id the library doesn't have is dropped, and a list has icons on every item
+  or on none. The editor's picker searches the library in the site's language and in English. To add an icon: one
+  line in the script's list, run it, and add the label's translation.
 - **Made** with a clip on request: the Clips page's **Explainer graphics** option, the editor's **Graphics** section
   (plan again, change the colour and every text, full-screen or not, remove one), `make_clip` with `graphics: true`
   (the API, the MCP server, the assistant). A title card takes the plain hook title's place.

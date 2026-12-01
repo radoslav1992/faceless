@@ -69,3 +69,10 @@
 .graphic-row { padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
 input[type="color"] { width: 44px; height: 32px; padding: 2px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--surface); cursor: pointer; }
 .score-badge.whole { background: var(--brand-soft); color: var(--brand-ink); border: 1px solid var(--brand-line); display: grid; place-items: center; }
+/* The icon library: the button that shows a graphic's icon, and the grid to choose from. */
+.icon-choice { flex: none; min-width: 46px; height: 44px; justify-content: center; padding: 0 10px; }
+.graphic-row .row > .input { flex: 1; min-width: 0; }
+.icon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); gap: 8px; }
+.icon-cell { display: grid; place-items: center; height: 52px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--surface); color: var(--text); cursor: pointer; }
+.icon-cell:hover { border-color: var(--brand-line); }
+.icon-cell[aria-pressed="true"] { border-color: var(--brand); background: var(--brand-soft); color: var(--brand-ink); }

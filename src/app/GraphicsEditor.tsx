@@ -3,6 +3,7 @@ import { Sparkles, Trash2 } from "lucide-react";
 import { errorText, post } from "../lib";
 import { Switch, useToast } from "../ui";
 import { EditorSection } from "./CaptionPickers";
+import { IconPicker } from "./IconPicker";
 import type { HighlightSpec } from "../../shared/formats";
 import { DEFAULT_GRAPHICS_COLOR, graphicKinds, type Graphic, type Graphics } from "../../shared/graphics";
 
@@ -61,7 +62,10 @@ export function GraphicsSection({ spec, onChange }: { spec: HighlightSpec; onCha
               </div>
               {g.kind === "title" && (
                 <>
-                  <input className="input" maxLength={80} value={g.text} aria-label="Title" onChange={(e) => patch(i, { text: e.target.value })} />
+                  <div className="row" style={{ gap: 8 }}>
+                    <IconPicker value={g.icon} onChange={(icon) => patch(i, { icon })} />
+                    <input className="input" maxLength={80} value={g.text} aria-label="Title" onChange={(e) => patch(i, { text: e.target.value })} />
+                  </div>
                   <input className="input" maxLength={60} value={g.accent} aria-label="The words in the accent colour" placeholder="Words in the accent colour" onChange={(e) => patch(i, { accent: e.target.value })} />
                 </>
               )}
@@ -73,16 +77,25 @@ export function GraphicsSection({ spec, onChange }: { spec: HighlightSpec; onCha
               )}
               {g.kind === "list" && (
                 <>
-                  <input className="input" maxLength={28} value={g.heading} aria-label="Heading" onChange={(e) => patch(i, { heading: e.target.value })} />
+                  <div className="row" style={{ gap: 8 }}>
+                    <IconPicker value={g.icon} onChange={(icon) => patch(i, { icon })} />
+                    <input className="input" maxLength={28} value={g.heading} aria-label="Heading" onChange={(e) => patch(i, { heading: e.target.value })} />
+                  </div>
                   {g.items.map((item, n) => (
-                    <input key={n} className="input" maxLength={36} value={item.text} aria-label={`Item ${n + 1}`}
-                      onChange={(e) => patch(i, { items: g.items.map((x, k) => (k === n ? { ...x, text: e.target.value } : x)) })} />
+                    <div key={n} className="row" style={{ gap: 8 }}>
+                      <IconPicker value={item.icon} onChange={(icon) => patch(i, { items: g.items.map((x, k) => (k === n ? { ...x, icon } : x)) })} />
+                      <input className="input" maxLength={36} value={item.text} aria-label={`Item ${n + 1}`}
+                        onChange={(e) => patch(i, { items: g.items.map((x, k) => (k === n ? { ...x, text: e.target.value } : x)) })} />
+                    </div>
                   ))}
                 </>
               )}
               {g.kind === "term" && (
                 <>
-                  <input className="input" maxLength={24} value={g.text} aria-label="Term" onChange={(e) => patch(i, { text: e.target.value })} />
+                  <div className="row" style={{ gap: 8 }}>
+                    <IconPicker value={g.icon} onChange={(icon) => patch(i, { icon })} />
+                    <input className="input" maxLength={24} value={g.text} aria-label="Term" onChange={(e) => patch(i, { text: e.target.value })} />
+                  </div>
                   <input className="input" maxLength={48} value={g.note} aria-label="Note under it" placeholder="A line under it" onChange={(e) => patch(i, { note: e.target.value })} />
                 </>
               )}

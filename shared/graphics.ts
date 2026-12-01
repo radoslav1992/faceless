@@ -18,17 +18,19 @@ const seconds = z.number().min(0).max(36000);
 /** A text of a graphic. One the owner emptied in the editor is no error: that graphic (or list item) is not drawn. */
 const line = (max: number) => z.string().trim().max(max);
 const span = { start: seconds, end: seconds };
+/** An icon of the library (shared/icons.ts) by its id, or none. An id the library doesn't have draws nothing. */
+const icon = z.string().trim().max(40).default("");
 /** The title card: the hook in large letters over the footage washed in the colour, `accent` under it in the accent colour. */
-const titleGraphic = z.object({ kind: z.literal("title"), ...span, text: line(80), accent: z.string().trim().max(60).default("") });
+const titleGraphic = z.object({ kind: z.literal("title"), ...span, text: line(80), accent: z.string().trim().max(60).default(""), icon });
 /** A numbered label at the top while a part of the talk runs: "1 Step". */
 const stepGraphic = z.object({ kind: z.literal("step"), ...span, n: z.number().int().min(1).max(9), label: z.string().trim().max(24).default("") });
 /** A diagram: a heading and up to four items, each appearing when it is said (`at`). `full`: over the washed footage. */
 const listGraphic = z.object({
-  kind: z.literal("list"), ...span, heading: line(28), full: z.boolean().default(false),
-  items: z.array(z.object({ text: line(36), at: seconds })).min(1).max(LIST_ITEMS_MAX),
+  kind: z.literal("list"), ...span, heading: line(28), full: z.boolean().default(false), icon,
+  items: z.array(z.object({ text: line(36), at: seconds, icon })).min(1).max(LIST_ITEMS_MAX),
 });
 /** One term shown large with a line under it: a number, a name, a definition. `full`: over the washed footage. */
-const termGraphic = z.object({ kind: z.literal("term"), ...span, text: line(24), note: z.string().trim().max(48).default(""), full: z.boolean().default(false) });
+const termGraphic = z.object({ kind: z.literal("term"), ...span, text: line(24), note: z.string().trim().max(48).default(""), full: z.boolean().default(false), icon });
 export const graphicSchema = z.discriminatedUnion("kind", [titleGraphic, stepGraphic, listGraphic, termGraphic])
   .refine((g) => g.end - g.start >= 0.3, "A graphic stays on screen for a moment.");
 export type Graphic = z.infer<typeof graphicSchema>;
@@ -82,6 +84,9 @@ const text = (d: Draw, layer: number, x: number, y: number, value: string, size:
   ...(shadow ? [{ kind: "text" as const, layer: layer - 1, x, y: y + 3 * d.u, text: value, font: FONT, size, fill: BLACK, fillAlpha: 0.35, blur: 4 * d.u, anim }] : []),
   { kind: "text", layer, x, y, text: value, font: FONT, size, fill, anim },
 ];
+/** An icon of the library, stroked like a pen about a twelfth of its size wide (nothing without an id). */
+const sign = (d: Draw, layer: number, x: number, y: number, id: string, size: number, anim: Keyframe[], color = WHITE): CaptionItem[] =>
+  (id ? [{ kind: "icon", layer, x, y, icon: id, size, color, width: Math.max(4 * d.u, size / 12), anim }] : []);
 /** A card: a dark panel in the colour with a light edge. */
 const card = (d: Draw, layer: number, x: number, y: number, w: number, h: number, radius: number, anim: Keyframe[], fill = d.dark, alpha = 0.86): CaptionItem[] => [
   { kind: "box", layer, x, y, w: w + 6 * d.u, h: h + 6 * d.u, radius: radius + 3 * d.u, color: WHITE, alpha: 0.4, anim },
@@ -93,10 +98,12 @@ const wash = (d: Draw, from: number, to: number): CaptionItem => ({ kind: "box",
 function titleItems(d: Draw, g: Extract<Graphic, { kind: "title" }>, from: number, to: number): CaptionItem[] {
   const max = d.W * 0.84, main = block(upper(g.text), 96 * d.u, max, 3, 44 * d.u), accent = g.accent ? block(upper(g.accent), main.size, max, 2, 40 * d.u) : null;
   const rows = [...main.lines.map((l) => ({ l, size: main.size, fill: WHITE })), ...(accent?.lines ?? []).map((l) => ({ l, size: accent!.size, fill: ACCENT }))];
-  const lineHeight = main.size * 1.22, top = d.H * 0.43 - ((rows.length - 1) / 2) * lineHeight;
+  const art = g.icon ? 240 * d.u : 0;
+  const lineHeight = main.size * 1.22, top = d.H * 0.43 + art * 0.45 - ((rows.length - 1) / 2) * lineHeight;
   const out: CaptionItem[] = [wash(d, from, to)];
-  // A short rule over the words, in the colour.
-  out.push({ kind: "box", layer: 2, x: d.W / 2, y: top - lineHeight * 0.95, w: 120 * d.u, h: 10 * d.u, radius: 5 * d.u, color: d.color, anim: appear(from, to, { pop: 0.4 }) });
+  // Over the words: the icon, or a short rule in the colour.
+  if (g.icon) out.push(...sign(d, 3, d.W / 2, top - lineHeight * 0.75 - art / 2, g.icon, art, appear(from, to, { pop: 0.6 })));
+  else out.push({ kind: "box", layer: 2, x: d.W / 2, y: top - lineHeight * 0.95, w: 120 * d.u, h: 10 * d.u, radius: 5 * d.u, color: d.color, anim: appear(from, to, { pop: 0.4 }) });
   rows.forEach((r, i) => out.push(...text(d, 4, d.W / 2, top + i * lineHeight, r.l, r.size, r.fill, appear(Math.min(from + 0.08 * (i + 1), to - 0.3), to, { rise: 36 * d.u }))));
   return out;
 }
@@ -119,12 +126,14 @@ function listItems(d: Draw, g: Extract<Graphic, { kind: "list" }>, from: number,
     const headY = d.H * 0.3, top = d.H * 0.4;
     out.push(wash(d, from, to));
     head.lines.forEach((l, i) => out.push(...text(d, 4, d.W / 2, headY + (i - (head.lines.length - 1)) * head.size * 1.2, l, head.size, WHITE, appear(from + 0.06, to, { rise: 30 * d.u }))));
+    out.push(...sign(d, 3, d.W / 2, headY - (head.lines.length - 1) * head.size * 1.2 - head.size * 0.8 - 100 * d.u, g.icon, 170 * d.u, appear(from, to, { pop: 0.6 })));
     g.items.forEach((item, i) => {
       const y = top + i * (rowH + gap) + rowH / 2, anim = appear(at[i], to, { rise: 28 * d.u }), value = screenText(item.text), size = fit(value, 44 * d.u, w - 150 * d.u);
       const tw = textWidth(value, size, FONT), left = d.W / 2 - w / 2;
       out.push({ kind: "box", layer: 2, x: d.W / 2, y, w, h: rowH, radius: rowH / 2, color: WHITE, alpha: 0.14, anim });
-      out.push({ kind: "box", layer: 3, x: left + 56 * d.u, y, w: 56 * d.u, h: 56 * d.u, radius: 28 * d.u, color: d.color, anim });
-      out.push({ kind: "text", layer: 4, x: left + 56 * d.u, y, text: String(i + 1), font: FONT, size: 32 * d.u, fill: d.onColor, anim });
+      out.push({ kind: "box", layer: 3, x: left + 56 * d.u, y, w: 64 * d.u, h: 64 * d.u, radius: 32 * d.u, color: d.color, anim });
+      if (item.icon) out.push(...sign(d, 4, left + 56 * d.u, y, item.icon, 40 * d.u, anim, d.onColor));
+      else out.push({ kind: "text", layer: 4, x: left + 56 * d.u, y, text: String(i + 1), font: FONT, size: 32 * d.u, fill: d.onColor, anim });
       out.push({ kind: "text", layer: 4, x: left + 104 * d.u + tw / 2, y, text: value, font: FONT, size, fill: WHITE, anim });
     });
     return out;
@@ -135,11 +144,13 @@ function listItems(d: Draw, g: Extract<Graphic, { kind: "list" }>, from: number,
   const busX = cardX + cardW / 2 + 34 * d.u, rowLeft = busX + 30 * d.u, rowW = d.W * 0.95 - rowLeft, line = 5 * d.u;
   const shown = appear(from, to, { pop: 0.8 });
   out.push(...card(d, 2, cardX, cy, cardW, cardH, 30 * d.u, shown));
-  const head = block(upper(g.heading) || "•", 46 * d.u, cardW - 36 * d.u, 3, 22 * d.u);
-  head.lines.forEach((l, i) => out.push({ kind: "text", layer: 5, x: cardX, y: cy + (i - (head.lines.length - 1) / 2) * head.size * 1.2, text: l, font: FONT, size: head.size, fill: WHITE, anim: shown }));
+  const head = block(upper(g.heading) || "•", (g.icon ? 38 : 46) * d.u, cardW - 36 * d.u, g.icon ? 2 : 3, 22 * d.u);
+  const headY = cy + (g.icon ? 62 * d.u : 0);
+  out.push(...sign(d, 5, cardX, cy - 46 * d.u, g.icon, 104 * d.u, shown));
+  head.lines.forEach((l, i) => out.push({ kind: "text", layer: 5, x: cardX, y: headY + (i - (head.lines.length - 1) / 2) * head.size * 1.2, text: l, font: FONT, size: head.size, fill: WHITE, anim: shown }));
   g.items.forEach((item, i) => {
     const y = cy - rowsH / 2 + i * (rowH + gap) + rowH / 2, anim = appear(at[i], to, { slide: -26 * d.u });
-    const value = screenText(item.text), size = fit(value, 42 * d.u, rowW - 100 * d.u), tw = textWidth(value, size, FONT);
+    const value = screenText(item.text), size = fit(value, 42 * d.u, rowW - (item.icon ? 116 : 100) * d.u), tw = textWidth(value, size, FONT);
     // The branch (boxes by their centres): from the card to the bus with the first item, along the bus to this row,
     // then across to the row.
     const cardRight = cardX + cardW / 2;
@@ -151,8 +162,9 @@ function listItems(d: Draw, g: Extract<Graphic, { kind: "list" }>, from: number,
     for (const [lx, ly, lw, lh] of lines)
       out.push({ kind: "box", layer: 1, x: lx, y: ly, w: lw, h: lh, radius: line / 2, color: WHITE, alpha: 0.75, anim: appear(at[i], to) });
     out.push(...card(d, 2, rowLeft + rowW / 2, y, rowW, rowH, rowH / 2, anim));
-    out.push({ kind: "box", layer: 4, x: rowLeft + 42 * d.u, y, w: 32 * d.u, h: 32 * d.u, radius: 16 * d.u, color: d.color, anim });
-    out.push({ kind: "text", layer: 5, x: rowLeft + 76 * d.u + tw / 2, y, text: value, font: FONT, size, fill: WHITE, anim });
+    if (item.icon) out.push(...sign(d, 4, rowLeft + 48 * d.u, y, item.icon, 50 * d.u, anim));
+    else out.push({ kind: "box", layer: 4, x: rowLeft + 42 * d.u, y, w: 32 * d.u, h: 32 * d.u, radius: 16 * d.u, color: d.color, anim });
+    out.push({ kind: "text", layer: 5, x: rowLeft + (item.icon ? 90 : 76) * d.u + tw / 2, y, text: value, font: FONT, size, fill: WHITE, anim });
   });
   return out;
 }
@@ -162,18 +174,23 @@ function termItems(d: Draw, g: Extract<Graphic, { kind: "term" }>, from: number,
     const size = fit(value, 230 * d.u, d.W * 0.84, 60 * d.u), noteBlock = note ? block(note, 50 * d.u, d.W * 0.8, 2, 26 * d.u) : null, y = d.H * 0.4;
     return [
       wash(d, from, to),
-      { kind: "box", layer: 2, x: d.W / 2, y: y - size * 0.85, w: 120 * d.u, h: 10 * d.u, radius: 5 * d.u, color: d.color, anim: appear(from, to, { pop: 0.4 }) },
+      ...(g.icon
+        ? sign(d, 3, d.W / 2, y - size * 0.75 - 130 * d.u, g.icon, 210 * d.u, appear(from, to, { pop: 0.6 }))
+        : [{ kind: "box" as const, layer: 2, x: d.W / 2, y: y - size * 0.85, w: 120 * d.u, h: 10 * d.u, radius: 5 * d.u, color: d.color, anim: appear(from, to, { pop: 0.4 }) }]),
       ...text(d, 4, d.W / 2, y, value, size, ACCENT, appear(from + 0.06, to, { pop: 0.8 })),
       ...(noteBlock?.lines ?? []).flatMap((l, i) => text(d, 4, d.W / 2, y + size * 0.78 + i * noteBlock!.size * 1.25, l, noteBlock!.size, WHITE, appear(Math.min(from + 0.2, to - 0.3), to, { rise: 24 * d.u }))),
     ];
   }
-  const w = d.W * 0.86, size = fit(value, 84 * d.u, w - 80 * d.u, 36 * d.u), noteSize = note ? fit(note, 38 * d.u, w - 80 * d.u, 22 * d.u) : 0;
-  const h = 56 * d.u + size * 1.15 + (note ? noteSize * 1.5 : 0), y = d.H * 0.135 + h / 2, anim = appear(from, to, { rise: -30 * d.u });
-  const textY = y - (note ? noteSize * 0.75 : 0);
+  // The icon sits at the card's left, the words centred in what is left of it.
+  const art = g.icon ? 150 * d.u : 0;
+  const w = d.W * 0.86, room = w - 80 * d.u - art, size = fit(value, 84 * d.u, room, 34 * d.u), noteSize = note ? fit(note, 38 * d.u, room, 22 * d.u) : 0;
+  const h = Math.max(art ? 170 * d.u : 0, 56 * d.u + size * 1.15 + (note ? noteSize * 1.5 : 0)), y = d.H * 0.135 + h / 2, anim = appear(from, to, { rise: -30 * d.u });
+  const textY = y - (note ? noteSize * 0.75 : 0), x = d.W / 2 + art / 2;
   return [
     ...card(d, 2, d.W / 2, y, w, h, 34 * d.u, anim),
-    { kind: "text", layer: 5, x: d.W / 2, y: textY, text: value, font: FONT, size, fill: ACCENT, anim },
-    ...(note ? [{ kind: "text" as const, layer: 5, x: d.W / 2, y: textY + size * 0.62 + noteSize * 0.7, text: note, font: FONT, size: noteSize, fill: WHITE, anim }] : []),
+    ...sign(d, 5, d.W / 2 - w / 2 + 40 * d.u + art / 2, y, g.icon, 100 * d.u, anim),
+    { kind: "text", layer: 5, x, y: textY, text: value, font: FONT, size, fill: ACCENT, anim },
+    ...(note ? [{ kind: "text" as const, layer: 5, x, y: textY + size * 0.62 + noteSize * 0.7, text: note, font: FONT, size: noteSize, fill: WHITE, anim }] : []),
   ];
 }
 

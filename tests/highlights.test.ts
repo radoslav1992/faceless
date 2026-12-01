@@ -6,6 +6,7 @@ import { planRender } from "../server/render-plan";
 import { acceptGraphics, numberedTranscript } from "../server/graphics";
 import { callTool } from "../server/api";
 import { graphicScenes, graphicsSchema } from "../shared/graphics";
+import { hasIcon, iconLibrary, iconPath, iconStrokes } from "../shared/icons";
 import { take } from "../server/security";
 import { SCRIBE_URL } from "../server/speech";
 import { DAY } from "../server/types";
@@ -575,17 +576,17 @@ describe("explainer graphics", () => {
   // A talk of five sentences of eight words (3.3 s each): words 0–7, 8–15, 16–23, 24–31, 32–39.
   const words = transcript(5);
   const plan = {
-    title: { text: "Things the bank", accent: "never tells you." },
+    title: { text: "Things the bank", accent: "never tells you.", icon: "landmark" },
     steps: [{ n: 1, label: "Step", from: 8, to: 23 }, { n: 2, label: "Step", from: 24, to: 39 }, { n: 3, label: "Step", from: 90, to: 99 }],
     lists: [
-      { heading: "Costs", full: false, from: 16, to: 23, items: [{ text: "Fees", at: 17 }, { text: "Insurance", at: 20 }, { text: "", at: 21 }, { text: "Nowhere", at: 400 }] },
+      { heading: "Costs", icon: "wallet", full: false, from: 16, to: 23, items: [{ text: "Fees", icon: "receipt", at: 17 }, { text: "Insurance", icon: "an-icon-made-up", at: 20 }, { text: "", at: 21 }, { text: "Nowhere", at: 400 }] },
       { heading: "Alone", full: false, from: 24, to: 26, items: [{ text: "One thing", at: 25 }] },
     ],
     terms: [
-      { text: "APR", note: "the real price", full: true, from: 9, to: 15 },
+      { text: "APR", note: "the real price", icon: "percent", full: true, from: 9, to: 15 },
       // Said while the first term is still up: left out.
       { text: "Rate", note: "", full: true, from: 12, to: 15 },
-      { text: "Early repayment", note: "check the fee", full: true, from: 33, to: 39 },
+      { text: "Early repayment", note: "check the fee", icon: 7, full: true, from: 33, to: 39 },
     ],
   };
 
@@ -606,7 +607,11 @@ describe("explainer graphics", () => {
     expect(term.start).toBeCloseTo(words[9].start - 0.15, 2);
     expect(last).toMatchObject({ text: "Early repayment", full: false });
     // A list keeps the items that are said, each at its word; a list of one thing is no list.
-    expect(list.items).toEqual([{ text: "Fees", at: round(words[17].start - 0.1) }, { text: "Insurance", at: round(words[20].start - 0.1) }]);
+    expect(list.items).toEqual([{ text: "Fees", icon: "", at: round(words[17].start - 0.1) }, { text: "Insurance", icon: "", at: round(words[20].start - 0.1) }]);
+    // Icons are the library's: one it has is kept, one that was made up is dropped, and a list has them on every item or on none.
+    expect([title.icon, term.icon, last.icon, list.icon]).toEqual(["landmark", "percent", "", "wallet"]);
+    const iconed = acceptGraphics({ ...plan, lists: [{ ...plan.lists[0], items: [{ text: "Fees", icon: "receipt", at: 17 }, { text: "Insurance", icon: "shield-check", at: 20 }] }] }, words, 0, 16.5);
+    expect((iconed.find((g) => g.kind === "list") as any).items.map((i: any) => i.icon)).toEqual(["receipt", "shield-check"]);
     expect(list.start).toBeGreaterThanOrEqual(term.end);
     // Nothing usable is no graphics, never an error.
     expect(acceptGraphics(null, words, 0, 16.5)).toEqual([]);
@@ -619,8 +624,10 @@ describe("explainer graphics", () => {
     const said = [...transcript(6, 30), ...transcript(4, 55)];
     const ctx = { media: { [id]: { key: "media/u/v.mp4", kind: "video" as const, duration: 3600, width: 1920, height: 1080, words: said } }, watermark: "" };
     const graphics = graphicsSchema.parse({ color: "#12a37f", items: [
-      { kind: "title", start: 30, end: 33, text: "Things the bank", accent: "never tells you" },
+      { kind: "title", start: 30, end: 33, text: "Things the bank", accent: "never tells you", icon: "landmark" },
       { kind: "step", start: 34, end: 49, n: 1, label: "Step" },
+      // An icon the library doesn't have (an older library, a typo) draws nothing and breaks nothing.
+      { kind: "term", start: 40, end: 44, text: "Rate", note: "", icon: "no-such-icon" },
       // Starts in the pause that is cut out: it comes in where the clip goes on.
       { kind: "list", start: 52, end: 60, heading: "Costs", items: [{ text: "Fees", at: 56 }, { text: "Insurance", at: 58 }] },
       // After the clip's end, and before its start: not in this clip.
@@ -633,6 +640,13 @@ describe("explainer graphics", () => {
     const seconds = (stamp: string) => { const [h, m, s] = stamp.split(":").map(Number); return h * 3600 + m * 60 + s; };
     const begins = (text: string) => Math.min(...events(text).map((l) => seconds(l.split(",")[1])));
     expect(events("THINGS THE BANK").length).toBeGreaterThan(0);
+    // The title's icon: a drawing with a clear inside and a border for its strokes, every stroke traced there and back.
+    const icons = ass.split("\n").filter((l) => l.startsWith("Dialogue:") && l.includes("\\an7") && l.includes("\\p1") && /\\bord[1-9]/.test(l));
+    expect(icons.length).toBeGreaterThan(0);
+    expect(icons[0]).toMatch(/\\an7\\(pos|move)\(/);
+    expect(icons[0]).toContain("\\1a&HFF&");
+    expect(icons[0].split(" m ").length + 1).toBeGreaterThanOrEqual(iconStrokes("landmark").length);
+    expect(events("RATE").length).toBeGreaterThan(0);
     expect(events("NEVER TELLS YOU").length).toBeGreaterThan(0);
     expect(events("STEP").length).toBeGreaterThan(0);
     expect(events("Later")).toEqual([]);
@@ -653,9 +667,10 @@ describe("explainer graphics", () => {
     expect(specCredits({ ...spec, graphics: null }, false, undefined, spec)).toBe(0);
     // The same scenes for the preview: on the output's clock, none outside the clip.
     const scenes = graphicScenes(graphics, 1080, 1920, (t) => (t < 30 || t > 66 ? null : t - 30), 36);
-    expect(scenes.map((s) => [s.start, s.end])).toEqual([[0, 3], [4, 19], [22, 30]]);
+    expect(scenes.map((s) => [s.start, s.end])).toEqual([[0, 3], [4, 19], [10, 14], [22, 30]]);
+    expect(scenes[0].items.find((i) => i.kind === "icon")).toMatchObject({ icon: "landmark", color: "#ffffff" });
     // A list's items come in as they are said: each fades in from its own moment.
-    const comesIn = (text: string) => (scenes[2].items.find((i) => i.kind === "text" && i.text === text) as any).anim[0].t;
+    const comesIn = (text: string) => (scenes[3].items.find((i) => i.kind === "text" && i.text === text) as any).anim[0].t;
     expect([comesIn("Fees"), comesIn("Insurance")]).toEqual([26, 28]);
   });
 
@@ -694,5 +709,26 @@ describe("explainer graphics", () => {
     const videos = (sqlite.prepare("SELECT COUNT(*) AS n FROM videos").get() as any).n;
     await expect(callTool(env, owner, "make_clip", { source: id, whole: true, graphics: true })).rejects.toThrow(/couldn't plan the graphics/);
     expect((sqlite.prepare("SELECT COUNT(*) AS n FROM videos").get() as any).n).toBe(videos);
+  });
+
+  it("draw icons of a library: every icon is strokes of lines and curves on its grid", () => {
+    expect(iconLibrary.length).toBeGreaterThan(150);
+    expect(new Set(iconLibrary.map((i) => i.id)).size).toBe(iconLibrary.length);
+    for (const { id, label } of iconLibrary) {
+      expect(label.length).toBeGreaterThan(1);
+      expect(hasIcon(id)).toBe(true);
+      // Only moves, lines and cubic curves, in absolute numbers (what the canvas and the renderer both draw).
+      expect(iconPath(id)).toMatch(/^M[-\d. ]+([MLC][-\d. ]+)+$/);
+      const strokes = iconStrokes(id);
+      expect(strokes.length).toBeGreaterThan(0);
+      for (const s of strokes) {
+        for (const n of [...s.start, ...s.segments.flat()]) { expect(Number.isFinite(n)).toBe(true); expect(n).toBeGreaterThanOrEqual(-1); expect(n).toBeLessThanOrEqual(25); }
+        expect(s.segments.every((x) => x.length === 2 || x.length === 6)).toBe(true);
+      }
+    }
+    // A bank: a base line, four columns and a roof (a closed triangle: three lines back to its start).
+    expect(iconStrokes("landmark").map((s) => s.segments.length)).toEqual([1, 1, 1, 1, 1, 3]);
+    expect(hasIcon("no-such-icon")).toBe(false);
+    expect(iconPath("")).toBeUndefined();
   });
 });

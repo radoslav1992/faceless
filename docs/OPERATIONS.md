@@ -124,8 +124,11 @@ under `/api/admin` answers 404 to anyone else.
   numbered points, lists that build up and key terms, planned from what is said (the writer model, free) and shown
   where it is said, in a colour the customer picks. Every graphic can be changed in the clip's editor. In the
   **Assistant** a video is attached with the paperclip and edited by asking; the clip still costs 1 credit per
-  started minute and is confirmed first. The graphics are templates drawn by the renderer, not hand-made motion
-  design: no custom icons or illustrations.
+  started minute and is confirmed first. The graphics can carry icons from a built-in **icon library** (168 line
+  icons: money, work, home, health, travel, tech, learning, time, signs): the AI picks one where it fits, and the
+  customer changes it in the clip's editor (a searchable picker). The graphics are templates drawn by the renderer,
+  not hand-made motion design: no custom illustrations, and customers can't upload their own graphics yet. New
+  icons are added with `node scripts/build-icons.mjs` (see its first lines).
 - **Translate**: a made video's page has **Translate**: choose up to five languages, read each translation and its
   price (translating is free, 30 an hour), then make them. Each is a new video with the same pictures and the words
   said again by the same voice, for the price of the voice alone (1 credit per started 30 seconds); the site pays
