@@ -13,10 +13,11 @@ import { adminExamples } from "../examples";
 import { adminAvatars } from "../avatars";
 import { adminAffiliates } from "../affiliates";
 import { adminCalls } from "../calls";
+import { adminIcons } from "../graphic-icons";
 
 // Administration: health and operations, withdrawals and plan grants, the narration voices, the shared library (music
-// by mood, clips and pictures), each style's example video, the presenters' avatars, affiliates and calls for credits,
-// and contact messages.
+// by mood, clips and pictures), each style's example video, the presenters' avatars, the graphics' own icons,
+// affiliates and calls for credits, and contact messages.
 export const admin = new Hono<App>();
 admin.use("*", async (c, next) => {
   if (!isAdmin(c.env, c.get("user"))) throw new HTTPException(404, { message: "Not found." });
@@ -29,6 +30,7 @@ admin.route("/voices", adminVoices);
 admin.route("/library", adminLibrary);
 admin.route("/examples", adminExamples);
 admin.route("/avatars", adminAvatars);
+admin.route("/icons", adminIcons);
 admin.route("/affiliates", adminAffiliates);
 admin.route("/calls", adminCalls);
 admin.get("/overview", async (c) => {

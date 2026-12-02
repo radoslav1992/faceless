@@ -68,8 +68,9 @@ video), `0006_example_previews.sql` (the examples' short previews), `0007_librar
 genre or category), `0008_avatars.sql` (the presenters' avatars), `0009_growth.sql` (affiliates, commissions,
 payouts and calls for credits), `0010_tiktok_drafts.sql`, `0011_youtube_data.sql` (YouTube channel details' age, the
 "made for kids" answer), `0012_sound_effects.sql` (library sound effects), `0015_series_character.sql` (a series'
-main character as drawn), `0016_voice_clones.sql` (customers' cloned voices) and `0017_agent.sql` (the assistant's
-chats, drafts and skills); D1 always enforces foreign keys.
+main character as drawn), `0016_voice_clones.sql` (customers' cloned voices), `0017_agent.sql` (the assistant's
+chats, drafts and skills) and `0018_graphic_icons.sql` (the site's own icons for the explainer graphics); D1 always
+enforces foreign keys.
 
 | Area | Tables |
 | --- | --- |
@@ -966,14 +967,30 @@ large. One brand colour for all of them.
   within a day is answered without the model, so what the owner was shown (on the Clips page, by the assistant's
   `plan_graphics`) is what the clip gets. "Plan again" (`again: true`) asks the model anew.
 - **Icons**: a title card, a list (its heading and each item) and a key term can carry an icon of the **icon
-  library** (`shared/icons.ts`): 168 line icons in nine categories, each with the words it is found by. They are
-  Lucide's (ISC licence, the set the interface uses), turned by `scripts/build-icons.mjs` into path data of moves,
-  lines and cubic curves on a 24-unit grid. The browser strokes that as a canvas path; the renderer draws it as an
-  ASS drawing in which every stroke is traced there and back, so the shape has no inside and its border is the line
-  (`iconDrawing` in `server/caption-ass.ts`). The planner is given the library (ids and what each shows) and may
-  choose from it or leave an icon out; an id the library doesn't have is dropped, and a list has icons on every item
-  or on none. The editor's picker searches the library in the site's language and in English. To add an icon: one
-  line in the script's list, run it, and add the label's translation.
+  library** (`shared/icons.ts`). An icon is path data of moves, lines and cubic curves on a 24-unit grid, drawn
+  either as lines (`stroke`) or as filled shapes (`fill`), always in one colour (the style's). The browser strokes
+  or fills it as a canvas path; the renderer draws it as an ASS drawing (`iconDrawing` in `server/caption-ass.ts`):
+  a line icon with every stroke traced there and back, so the shape has no inside and its border is the line; a
+  solid icon with its contours as they are, filled.
+  - **Built-in**: 464 line icons in eighteen categories (`shared/icon-data.ts`, generated), each with the words it
+    is found by. They are Lucide's (ISC licence, the set the interface uses), read by `scripts/build-icons.mjs`. To
+    add one: a line in the script's list, run it, and add the label's translation.
+  - **The site's own** (`server/graphic-icons.ts`, table `graphic_icons`): collections of SVG files an
+    administrator uploads in Admin → Icons. `shared/svg-icon.ts` reads a file into the same path data (the build
+    script uses the same reader): only geometry is read (paths, lines, circles, ellipses, rectangles, polylines,
+    polygons, with group transforms and `style` properties); colours, gradients, text, pictures, scripts and
+    definitions are left out, so what is stored is numbers, never the file. A file that strokes is a line icon,
+    anything else a solid one; the even-odd fill rule is turned into contour directions (the renderer fills by
+    winding only); what is drawn is fitted to the grid. Up to 600 icons, each up to 12,000 characters of path data.
+    Ids are `u-` and ten hex digits. `GET /api/graphics/icons` gives them to the signed-in app, which registers
+    them in the library (`registerIcons`); the Worker does the same before planning and before a clip with graphics
+    renders (`knownIcons`: read again after a minute, or at once for an icon it doesn't know). A hidden icon is not
+    offered but still drawn where it is used; a deleted one draws nothing. Without the table (migration not applied
+    yet) there are only the built-in icons.
+  - The planner is given the library (ids and what each shows, the site's own included) and may choose from it or
+    leave an icon out; an id the library doesn't have is dropped, and a list has icons on every item or on none.
+    The editor's picker shows the site's collections first, then the built-in categories, and searches in the
+    site's language and in English.
 - **Made** with a clip on request: the Clips page's **Explainer graphics** option, the editor's **Graphics** section
   (plan again, change the colour and every text, full-screen or not, remove one), `make_clip` with `graphics: true`
   (the API, the MCP server, the assistant). A title card takes the plain hook title's place.

@@ -129,11 +129,13 @@ under `/api/admin` answers 404 to anyone else.
   the Clips page before the clip is made or in its editor after. Cards beside the speaker sit in the lower third so
   they don't cover a face; the editor can move them to the top. A video that **already has subtitles** would get a
   second set: the Clips page says to switch Captions off for it, and the assistant asks before it makes the clip
-  (nothing detects burned-in subtitles automatically). The graphics can carry icons from a built-in **icon library** (168 line
-  icons: money, work, home, health, travel, tech, learning, time, signs): the AI picks one where it fits, and the
-  customer changes it in the clip's editor (a searchable picker). The graphics are templates drawn by the renderer,
-  not hand-made motion design: no custom illustrations, and customers can't upload their own graphics yet. New
-  icons are added with `node scripts/build-icons.mjs` (see its first lines).
+  (nothing detects burned-in subtitles automatically). The graphics can carry icons from the **icon library**: 464
+  built-in line icons (money, work, home, people, health, food, travel, transport, tech, learning, science, history,
+  law, arts, sport, nature, time, signs) and **your own collections** (Admin → Icons, below). The AI picks one where
+  it fits, and the customer changes it in the clip's editor (a searchable picker). The graphics are templates drawn
+  by the renderer, not hand-made motion design: icons are one colour, there are no multi-colour illustrations, and
+  customers can't upload their own graphics. More built-in icons are added with `node scripts/build-icons.mjs` (see
+  its first lines).
 - **Translate**: a made video's page has **Translate**: choose up to five languages, read each translation and its
   price (translating is free, 30 an hour), then make them. Each is a new video with the same pictures and the words
   said again by the same voice, for the price of the voice alone (1 credit per started 30 seconds); the site pays
@@ -160,6 +162,17 @@ under `/api/admin` answers 404 to anyone else.
   `FAL_CLIP_MODEL_ADMIN`, to compare them. It costs credits like any video with every scene animated (a 60-second
   one about 15 to 35, shown on the draft before anything is charged), and fal bills each clip: watch the clip spend
   after turning it on for everyone.
+- **Icons**: your own icon collections for the explainer graphics. Type a collection's name (History, My brand),
+  choose SVG files (one icon per file, up to 300 KB each) and **Add icons**. Each icon is named after its file:
+  rename it to what it shows, because that name is what people search and what the AI reads when it chooses an icon.
+  Line icons and solid icons both work; an icon is drawn in one colour (the graphics' style decides which), so
+  colours, gradients, text and embedded pictures in a file are left out, and a multi-colour illustration becomes a
+  single-colour silhouette. A file that can't be read is listed with the reason. Hide an icon to stop offering it
+  (videos that have it keep it); delete it or its whole collection to remove it (a clip made again is then drawn
+  without). Upload only icons whose licence allows use in a product people make videos with: your own drawings,
+  open-source sets (Lucide, Tabler, Phosphor, Material Symbols), or a set bought with a licence that covers it
+  (most marketplace licences do not cover "on-demand" tools). Needs `migrations/0018_graphic_icons.sql`: "The
+  database isn't ready for own icons yet" means it is not applied (Actions → Migrate).
 - **Presenters**: the AI presenters people can put on camera (with `HEYGEN_API_KEY` set). **Add from HeyGen** pages
   through HeyGen's stock avatars (filters: gender, HQ only, name or tag among the ones loaded): pick one, confirm your
   HeyGen plan lets you offer it, add it. **Add by ID** takes a look ID: of a HeyGen stock avatar you found in HeyGen,

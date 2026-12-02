@@ -2,7 +2,7 @@ import type { CaptionDocument } from "../shared/captions";
 import { animState, captionTimeline, textLayerItems, type CaptionItem } from "../shared/caption-scene";
 import { ASS_SIZE, CAPTION_FAMILIES } from "../shared/caption-fonts";
 import { watermarkPlacement, type TextLayer } from "../shared/layers";
-import { iconStrokes } from "../shared/icons";
+import { iconMode, iconStrokes } from "../shared/icons";
 export function renderDimensions(doc: CaptionDocument) {
   const short = doc.resolution === "1080p" ? 1080 : 720;
   const [a, b] = doc.format.split(":").map(Number);
@@ -21,16 +21,18 @@ function roundedDrawing(w: number, h: number, radius: number) {
     `l ${n(r)} ${n(h)} b 0 ${n(h)} 0 ${n(h)} 0 ${n(h - r)} l 0 ${n(r)} b 0 0 0 0 ${n(r)} 0`;
 }
 /**
- * An icon as an ASS drawing, `size` px for its 24-unit grid. A drawing is a filled shape, so every stroke is traced
- * there and back: a shape without an inside, whose border (\bord, half the line's width on each side) is the line.
+ * An icon as an ASS drawing, `size` px for its 24-unit grid. A drawing is a filled shape, so every stroke of a line
+ * icon is traced there and back: a shape without an inside, whose border (\bord, half the line's width on each side)
+ * is the line. A solid icon's contours are drawn as they are and filled.
  */
 const iconDrawings = new Map<string, string>();
 function iconDrawing(icon: string, size: number) {
+  const solid = iconMode(icon) === "fill", strokes = iconStrokes(icon);
   const key = `${icon}:${Math.round(size * 10)}`, known = iconDrawings.get(key);
   if (known !== undefined) return known;
   const k = size / 24, p = (x: number, y: number) => `${num(x * k)} ${num(y * k)}`;
   let out = "";
-  for (const { start, segments } of iconStrokes(icon)) {
+  for (const { start, segments } of strokes) {
     if (!segments.length) continue;
     out += `m ${p(start[0], start[1])} `;
     const ends: [number, number][] = [start];
@@ -38,21 +40,23 @@ function iconDrawing(icon: string, size: number) {
       out += s.length === 2 ? `l ${p(s[0], s[1])} ` : `b ${p(s[0], s[1])} ${p(s[2], s[3])} ${p(s[4], s[5])} `;
       ends.push(s.length === 2 ? [s[0], s[1]] : [s[4], s[5]]);
     }
+    if (solid) continue;
     for (let i = segments.length - 1; i >= 0; i--) {
       const s = segments[i], to = ends[i];
       out += s.length === 2 ? `l ${p(to[0], to[1])} ` : `b ${p(s[2], s[3])} ${p(s[0], s[1])} ${p(to[0], to[1])} `;
     }
   }
   if (iconDrawings.size > 400) iconDrawings.clear();
-  iconDrawings.set(key, out.trim());
+  // Nothing drawn is not kept: an own icon not known yet can be known the next time.
+  if (out) iconDrawings.set(key, out.trim());
   return out.trim();
 }
 /** Override tags for an item's look at one moment (scale and opacity are what animations change). */
 function lookTags(item: CaptionItem, state: ReturnType<typeof animState>) {
   const alpha = (item.alpha ?? 1) * state.alpha;
   const scale = `\\fscx${num(100 * state.scale * state.sx)}\\fscy${num(100 * state.scale)}`;
-  // An icon is all border: its inside stays clear.
-  if (item.kind === "icon") return `${scale}\\1a&HFF&\\3a${assAlpha(alpha)}`;
+  // A line icon is all border: its inside stays clear. A solid one is all inside.
+  if (item.kind === "icon") return iconMode(item.icon) === "fill" ? `${scale}\\1a${assAlpha(alpha)}` : `${scale}\\1a&HFF&\\3a${assAlpha(alpha)}`;
   if (item.kind !== "text") return `${scale}\\1a${assAlpha(alpha)}`;
   const fill = item.fill === null ? "\\1a&HFF&" : `\\1a${assAlpha(alpha * (item.fillAlpha ?? 1))}`;
   return `${scale}${fill}${item.border ? `\\3a${assAlpha(alpha * (item.border.alpha ?? 1))}` : ""}`;
@@ -89,7 +93,7 @@ function itemEvents(item: CaptionItem, from: number, to: number, time: (s: numbe
       const corner = (s: typeof s0) => [item.x + s.dx - (item.size * s.scale * s.sx) / 2, item.y + s.dy - (item.size * s.scale) / 2];
       const [ax, ay] = corner(s0), [bx, by] = corner(s1);
       const at = Math.abs(bx - ax) > .05 || Math.abs(by - ay) > .05 ? `\\move(${num(ax)},${num(ay)},${num(bx)},${num(by)})` : `\\pos(${num(ax)},${num(ay)})`;
-      tags = `\\an7${at}\\p1\\3c${assColor(item.color)}\\bord${num(item.width / 2)}\\shad0${start}${change}`;
+      tags = `\\an7${at}\\p1` + (iconMode(item.icon) === "fill" ? `\\1c${assColor(item.color)}\\bord0` : `\\3c${assColor(item.color)}\\bord${num(item.width / 2)}`) + `\\shad0${start}${change}`;
       body = drawing + "{\\p0}";
     } else {
       const xs = item.points.map((p) => p[0]), ys = item.points.map((p) => p[1]), minX = Math.min(...xs), minY = Math.min(...ys);

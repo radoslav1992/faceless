@@ -11,6 +11,7 @@ import { paneWindow, placedPanes, splitHeights, type Layout } from "../../shared
 import { trackKey, type HighlightSpec } from "../../shared/formats";
 import type { Track } from "../../shared/track";
 import { drawCaptions, drawItems, fitCanvas, loadCaptionFonts, onFrame } from "./caption-canvas";
+import { useOwnIcons } from "./IconPicker";
 import "./post.css";
 
 // A clip of a long video as it will be made (server/render-plan.ts planHighlight): the moment played with its pauses
@@ -85,6 +86,8 @@ export function ClipPreview({ spec, source, label = "Preview of the clip" }: { s
   const track = spec.tracked?.key === trackKey(spec) ? spec.tracked.track : null;
   const layout = spec.layout;
   useEffect(() => { loadCaptionFonts(); }, []);
+  // The graphics can show the site's own icons (drawn from the library once they are known).
+  useOwnIcons();
   // A new moment (or new cuts) starts from its beginning.
   useEffect(() => {
     const v = video.current;
