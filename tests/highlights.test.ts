@@ -3,9 +3,9 @@ import worker from "../server/index";
 import { ContentGeneration } from "../server/content-workflow";
 import { acceptMoments, findMoments, MOMENT_SEARCHES_PER_DAY, reactionsIn, sentencesOf, transcriptParts } from "../server/highlights";
 import { planRender } from "../server/render-plan";
-import { acceptGraphics, numberedTranscript } from "../server/graphics";
+import { acceptGraphics, numberedTranscript, suggestedStyle } from "../server/graphics";
 import { callTool } from "../server/api";
-import { graphicScenes, graphicsSchema } from "../shared/graphics";
+import { graphicScenes, graphicsSchema, graphicStyles } from "../shared/graphics";
 import { hasIcon, iconLibrary, iconPath, iconStrokes } from "../shared/icons";
 import { take } from "../server/security";
 import { SCRIBE_URL } from "../server/speech";
@@ -576,6 +576,7 @@ describe("explainer graphics", () => {
   // A talk of five sentences of eight words (3.3 s each): words 0–7, 8–15, 16–23, 24–31, 32–39.
   const words = transcript(5);
   const plan = {
+    style: "classic",
     title: { text: "Things the bank", accent: "never tells you.", icon: "landmark" },
     steps: [{ n: 1, label: "Step", from: 8, to: 23 }, { n: 2, label: "Step", from: 24, to: 39 }, { n: 3, label: "Step", from: 90, to: 99 }],
     lists: [
@@ -613,6 +614,8 @@ describe("explainer graphics", () => {
     const iconed = acceptGraphics({ ...plan, lists: [{ ...plan.lists[0], items: [{ text: "Fees", icon: "receipt", at: 17 }, { text: "Insurance", icon: "shield-check", at: 20 }] }] }, words, 0, 16.5);
     expect((iconed.find((g) => g.kind === "list") as any).items.map((i: any) => i.icon)).toEqual(["receipt", "shield-check"]);
     expect(list.start).toBeGreaterThanOrEqual(term.end);
+    // The style suggested for the talk is one of ours (Modern when the model names none, or one we don't have).
+    expect([suggestedStyle(plan), suggestedStyle({ style: "baroque" }), suggestedStyle(null)]).toEqual(["classic", "modern", "modern"]);
     // Nothing usable is no graphics, never an error.
     expect(acceptGraphics(null, words, 0, 16.5)).toEqual([]);
     expect(acceptGraphics({ title: { text: "" }, lists: "x", terms: [{ text: "A", from: 3, to: 2 }] }, words, 0, 16.5)).toEqual([]);
@@ -680,7 +683,15 @@ describe("explainer graphics", () => {
     const seen = ai(env, () => plan);
     const planned = await call(worker, env, "POST", `/api/highlights/sources/${id}/graphics`, { start: 0, end: 16.5 }, user.cookie);
     expect(planned.status).toBe(200);
-    expect(planned.data.graphics.color).toBe("#12a37f");
+    expect(planned.data.graphics).toMatchObject({ color: "#12a37f", style: "classic", position: "low" });
+    expect(seen[0].instructions).toContain("classic (serif italics and thin gold rules on dark brown: for history");
+    // The plan is kept with the video: the same part asked again is answered without the model, until it is asked to plan again.
+    const same = await call(worker, env, "POST", `/api/highlights/sources/${id}/graphics`, { start: 0, end: 16.5 }, user.cookie);
+    expect(same.data.graphics).toEqual(planned.data.graphics);
+    expect(seen).toHaveLength(1);
+    await call(worker, env, "POST", `/api/highlights/sources/${id}/graphics`, { start: 0, end: 16.5, again: true }, user.cookie);
+    expect(seen).toHaveLength(2);
+    expect(JSON.stringify((await call(worker, env, "GET", "/api/highlights/sources", undefined, user.cookie)).data)).not.toContain("planned");
     expect(planned.data.graphics.items.map((g: any) => g.kind)).toEqual(["title", "step", "term", "list", "step", "term"]);
     expect(seen[0].instructions).toContain("Use only what the speaker says");
     expect(seen[0].transcript).toContain("[8] Start1");
@@ -697,14 +708,18 @@ describe("explainer graphics", () => {
     expect(spec.source).toMatchObject({ assetId: id, start: 0, end: 16.5 });
     expect(spec.title).toBe("Podcast");
     expect(spec.headline).toBeNull();
-    expect(spec.graphics.color).toBe("#ff5500");
+    expect(spec.graphics).toMatchObject({ color: "#ff5500", style: "classic", position: "low" });
     expect(spec.graphics.items).toHaveLength(6);
+    // The style suggested is the default; the owner's choice of another, and of the top, wins.
+    const chosen: any = await callTool(env, owner, "make_clip", { source: id, whole: true, graphics: true, graphicsStyle: "bold", graphicsPosition: "top" });
+    expect(JSON.parse((sqlite.prepare("SELECT spec FROM videos WHERE id=?").get(chosen.id) as any).spec).graphics).toMatchObject({ style: "bold", position: "top" });
     // Without graphics it is the clip it always was; a video over three minutes is not one clip.
     const plain: any = await callTool(env, owner, "make_clip", { source: id, whole: true });
     expect(JSON.parse((sqlite.prepare("SELECT spec FROM videos WHERE id=?").get(plain.id) as any).spec)).toMatchObject({ graphics: null, headline: { text: "Podcast" } });
     const long = source(600, transcript(150));
     await expect(callTool(env, owner, "make_clip", { source: long, whole: true })).rejects.toThrow(/up to 3 minutes/);
     // When the model has no answer the clip is not made (and nothing is charged for it).
+    sqlite.prepare("UPDATE media_assets SET meta=json_remove(meta,'$.planned') WHERE id=?").run(id);
     env.AI.run = async () => ({ status: "failed" });
     const videos = (sqlite.prepare("SELECT COUNT(*) AS n FROM videos").get() as any).n;
     await expect(callTool(env, owner, "make_clip", { source: id, whole: true, graphics: true })).rejects.toThrow(/couldn't plan the graphics/);
@@ -730,5 +745,47 @@ describe("explainer graphics", () => {
     expect(iconStrokes("landmark").map((s) => s.segments.length)).toEqual([1, 1, 1, 1, 1, 3]);
     expect(hasIcon("no-such-icon")).toBe(false);
     expect(iconPath("")).toBeUndefined();
+  });
+
+  it("come in four styles, and sit in the lower third unless they are put at the top", () => {
+    const base = { color: "#12a37f", items: [
+      { kind: "title", start: 0, end: 3, text: "A Roman emperor marched", accent: "to fight the sea", icon: "waves" },
+      { kind: "step", start: 3, end: 12, n: 2, label: "Step" },
+      { kind: "term", start: 3.2, end: 6, text: "Caligula", note: "Halted his legions", icon: "crown" },
+      { kind: "list", start: 6.2, end: 10, heading: "Spoils", items: [{ text: "Seashells", at: 6.6 }, { text: "A parade in Rome", at: 8.2 }] },
+    ] };
+    const scenes = (extra: Record<string, unknown>) => graphicScenes(graphicsSchema.parse({ ...base, ...extra }), 1080, 1920, (t) => t, 12);
+    const texts = (s: ReturnType<typeof scenes>, n: number) => s[n].items.filter((i) => i.kind === "text") as any[];
+    for (const style of graphicStyles) {
+      const s = scenes({ style });
+      expect(s).toHaveLength(4);
+      for (const scene of s) for (const item of scene.items) {
+        expect(Number.isFinite(item.x) && Number.isFinite(item.y)).toBe(true);
+        // Everything stays inside the frame.
+        if (item.kind === "text") { expect(item.x).toBeGreaterThan(0); expect(item.x).toBeLessThan(1080); expect(item.y).toBeGreaterThan(0); expect(item.y).toBeLessThan(1920); }
+      }
+    }
+    // Modern and Bold print headings in capitals; Classic in serif italics with Roman numerals; Minimal as written, on no panel.
+    const modern = scenes({ style: "modern" }), classic = scenes({ style: "classic" }), bold = scenes({ style: "bold" }), minimal = scenes({ style: "minimal" });
+    expect(texts(modern, 0).some((t) => t.text.startsWith("A ROMAN"))).toBe(true);
+    expect(texts(classic, 0).every((t) => t.font === "serif")).toBe(true);
+    expect(texts(classic, 0).some((t) => t.text.startsWith("A Roman emperor"))).toBe(true);
+    expect(texts(classic, 1).some((t) => t.text === "II")).toBe(true);
+    expect(texts(modern, 1).some((t) => t.text === "2")).toBe(true);
+    // Bold: the words that carry the punch stand dark on a block of yellow.
+    const block = bold[0].items.find((i) => i.kind === "box" && i.color === "#ffe14a" && i.h > 60) as any;
+    expect(block).toBeTruthy();
+    expect(texts(bold, 0).some((t) => t.text === "TO FIGHT THE SEA" && t.fill === "#0a0a0a")).toBe(true);
+    // Minimal has no panels behind the key term: only its words (with their shadows) and its icon.
+    expect(minimal[2].items.filter((i) => i.kind === "box")).toEqual([]);
+    expect(modern[2].items.filter((i) => i.kind === "box").length).toBeGreaterThan(0);
+    // The key term's card: in the lower third by default (its bottom above the captions), at the top on request.
+    const card = (s: ReturnType<typeof scenes>) => (s[2].items.filter((i) => i.kind === "box") as any[]).at(-1);
+    const low = card(scenes({ style: "modern" })), top = card(scenes({ style: "modern", position: "top" }));
+    expect(low.y + low.h / 2).toBeCloseTo(1920 * 0.715, 0);
+    expect(low.y - low.h / 2).toBeGreaterThan(1920 * 0.5);
+    expect(top.y - top.h / 2).toBeCloseTo(1920 * 0.135, 0);
+    // A clip saved before styles existed is Modern, in the lower third.
+    expect(graphicsSchema.parse({ color: "#12a37f", items: [] })).toMatchObject({ style: "modern", position: "low" });
   });
 });

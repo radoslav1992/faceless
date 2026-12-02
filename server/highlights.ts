@@ -16,7 +16,7 @@ import {
 } from "../shared/highlights";
 import { creditsLabel, speechCredits } from "../shared/credits";
 import { planGraphics, GRAPHICS_MIN_WORDS } from "./graphics";
-import type { Graphics } from "../shared/graphics";
+import { graphicsSchema, type Graphics } from "../shared/graphics";
 import type { CaptionWord } from "../shared/captions";
 import type { SoundEvent } from "../shared/speech";
 
@@ -202,7 +202,7 @@ export function sourceView(a: any) {
     clips: Number(a.clips) || 0,
   };
 }
-export const SOURCE_FIELDS = "a.id,a.kind,a.name,a.mime,a.bytes,a.duration,a.width,a.height,a.status,a.video_id,a.created_at,a.user_id,json_remove(a.meta,'$.transcript','$.alignment','$.token','$.listen') AS meta,"
+export const SOURCE_FIELDS = "a.id,a.kind,a.name,a.mime,a.bytes,a.duration,a.width,a.height,a.status,a.video_id,a.created_at,a.user_id,json_remove(a.meta,'$.transcript','$.alignment','$.token','$.listen','$.planned') AS meta,"
   + "(SELECT COUNT(*) FROM videos v WHERE v.user_id=a.user_id AND v.kind='highlight' AND json_extract(v.spec,'$.source.assetId')=a.id) AS clips";
 export async function ownedSource(env: Env, userId: string, id: string) {
   const a = z.uuid().safeParse(id).success
@@ -271,20 +271,28 @@ export async function momentsAfterSpeech(env: Env, assetId: string) {
  * Explainer graphics for seconds `start` to `end` of one of the owner's videos (shared/graphics.ts), planned from
  * what is said there: free, 40 an hour. The video's speech must be known (finding clips in it listens to it).
  */
-export async function sourceGraphics(env: Env, userId: string, sourceId: string, start: number, end: number): Promise<Graphics> {
-  if ((await hit(env, "graphics", 3600, userId)) > 40) throw new HTTPException(429, { message: "That's a lot of graphics for one hour. Try again later." });
+export async function sourceGraphics(env: Env, userId: string, sourceId: string, start: number, end: number, again = false): Promise<Graphics> {
   const a = await ownedSource(env, userId, sourceId);
   const stored = (await env.DB.prepare("SELECT meta FROM media_assets WHERE id=?").bind(a.id).first<{ meta: string }>())?.meta ?? null;
+  // The latest plan is kept with the video: what the owner was shown (its style, its graphics) is what the clip gets,
+  // and looking at the same moment again asks the model nothing.
+  const kept = json<any>(stored, {}).planned;
+  if (!again && kept && Math.abs(kept.start - start) < 0.05 && Math.abs(kept.end - end) < 0.05 && kept.at > now() - DAY) {
+    const parsed = graphicsSchema.safeParse(kept.graphics);
+    if (parsed.success) return parsed.data;
+  }
+  if ((await hit(env, "graphics", 3600, userId)) > 40) throw new HTTPException(429, { message: "That's a lot of graphics for one hour. Try again later." });
   const heard = storedTranscript(stored, start, end);
   if (!heard) throw new HTTPException(409, { message: "Graphics are planned from what is said: find clips in this video first, so it is listened to." });
   if (heard.words.length < GRAPHICS_MIN_WORDS) throw new HTTPException(400, { message: "Too little is said in this part for graphics." });
   const graphics = await planGraphics(env, heard.words, start, end);
   if (!graphics) throw new HTTPException(503, { message: "We couldn't plan the graphics right now. Please try again in a minute." });
+  await env.DB.prepare("UPDATE media_assets SET meta=json_set(meta,'$.planned',json(?)) WHERE id=?").bind(JSON.stringify({ start, end, at: now(), graphics }), a.id).run();
   return graphics;
 }
 highlights.post("/sources/:id/graphics", async (c) => {
-  const d = z.object({ start: z.number().min(0), end: z.number().min(0) }).refine((x) => x.end - x.start >= HIGHLIGHT_MIN_SECONDS && x.end - x.start <= HIGHLIGHT_MAX_SECONDS + 0.5, "Give a part of 5 seconds to 3 minutes.").parse(await c.req.json());
-  return c.json({ graphics: await sourceGraphics(c.env, c.get("user").id, c.req.param("id"), d.start, d.end) });
+  const d = z.object({ start: z.number().min(0), end: z.number().min(0), again: z.boolean().default(false) }).refine((x) => x.end - x.start >= HIGHLIGHT_MIN_SECONDS && x.end - x.start <= HIGHLIGHT_MAX_SECONDS + 0.5, "Give a part of 5 seconds to 3 minutes.").parse(await c.req.json());
+  return c.json({ graphics: await sourceGraphics(c.env, c.get("user").id, c.req.param("id"), d.start, d.end, d.again) });
 });
 /**
  * Starts listening to one of the owner's videos (its speech is what clips, captions and graphics are made from)

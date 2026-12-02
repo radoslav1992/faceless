@@ -22,6 +22,7 @@ import { activeVoices } from "./voices";
 import { languageCodes, languages } from "../shared/series";
 import { PRODUCT } from "../shared/brand";
 import { specSchema } from "../shared/formats";
+import { graphicPositions, graphicStyleInfo, graphicStyles } from "../shared/graphics";
 import { captionStyles } from "../shared/captions";
 import { HIGHLIGHT_MAX_SECONDS, layoutChoiceIds, MOMENT_COUNTS, momentLengthIds, momentSpec, type LayoutChoice, type Moment } from "../shared/highlights";
 
@@ -191,6 +192,8 @@ const clipSchema = z.object({
   whole: z.boolean().default(false),
   /** Explainer graphics planned from what is said (shared/graphics.ts), in `color`. */
   graphics: z.boolean().default(false), color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  /** The graphics' style (default: the one suggested for the talk) and where those beside the speaker sit. */
+  graphicsStyle: z.enum(graphicStyles).optional(), graphicsPosition: z.enum(graphicPositions).optional(),
 });
 /** The moment a clip request is about: a found one, the whole video, or seconds `start` to `end`. */
 export function clipMoment(s: ReturnType<typeof sourceView>, d: { moment?: number; start?: number; end?: number; title?: string; whole?: boolean }): Moment {
@@ -223,7 +226,10 @@ async function makeClip(env: Env, user: DbUser, input: unknown) {
   if (d.graphics) {
     const planned = await sourceGraphics(env, user.id, s.id, moment.start, moment.end);
     // The title card is the hook on screen: the plain hook title gives way to it.
-    if (planned.items.length) spec = specSchema.parse({ ...draft, graphics: { ...planned, ...(d.color && { color: d.color }) }, ...(planned.items.some((g) => g.kind === "title") && { headline: null }) });
+    if (planned.items.length) spec = specSchema.parse({
+      ...draft, graphics: { ...planned, ...(d.color && { color: d.color }), ...(d.graphicsStyle && { style: d.graphicsStyle }), ...(d.graphicsPosition && { position: d.graphicsPosition }) },
+      ...(planned.items.some((g) => g.kind === "title") && { headline: null }),
+    });
   }
   const made = await createVideo(env, user, spec, a, uid());
   const v = await env.DB.prepare("SELECT * FROM videos WHERE id=?").bind(made.id).first<any>();
@@ -356,6 +362,8 @@ export const mcpTools = [
         whole: { type: "boolean", description: "The whole video as one clip (it must be up to 3 minutes long and listened to)." },
         graphics: { type: "boolean", description: "Explainer graphics over the talk, planned from what is said. Needs the video's speech (find_clips listens to it)." },
         color: { type: "string", description: "The graphics' colour, #rrggbb (a brand colour)." },
+        graphicsStyle: { type: "string", enum: [...graphicStyles], description: `The graphics' look (default: the one suggested for the talk): ${graphicStyles.map((s) => `${s} (${graphicStyleInfo[s].note.toLowerCase()})`).join("; ")}.` },
+        graphicsPosition: { type: "string", enum: [...graphicPositions], description: "Where the graphics beside the speaker sit: low (the lower third, clear of the face; default) or top." },
       },
     },
   },

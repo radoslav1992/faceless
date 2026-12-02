@@ -76,3 +76,4 @@ input[type="color"] { width: 44px; height: 32px; padding: 2px; border: 1px solid
 .icon-cell { display: grid; place-items: center; height: 52px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--surface); color: var(--text); cursor: pointer; }
 .icon-cell:hover { border-color: var(--brand-line); }
 .icon-cell[aria-pressed="true"] { border-color: var(--brand); background: var(--brand-soft); color: var(--brand-ink); }
+.graphic-styles { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }

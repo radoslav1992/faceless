@@ -14,8 +14,8 @@ import { creditsLabel, highlightCredits } from "../../shared/credits";
 import {
   defaultClipOptions, HIGHLIGHT_MAX_SECONDS, HIGHLIGHT_MIN_SECONDS, layoutChoices, MOMENT_COUNTS, momentLengthIds, momentLengths, momentSpec, type ClipOptions, type Moment, type MomentLength,
 } from "../../shared/highlights";
-import { DEFAULT_GRAPHICS_COLOR } from "../../shared/graphics";
-import { planGraphics } from "./GraphicsEditor";
+import { DEFAULT_GRAPHICS_COLOR, type Graphics, type GraphicStyle } from "../../shared/graphics";
+import { GraphicStylePicker, planGraphics } from "./GraphicsEditor";
 import { planById } from "../../shared/plans";
 import { comingSoon } from "../../shared/social";
 import { SPEECH_MAX_SECONDS } from "../../shared/speech";
@@ -204,6 +204,11 @@ export function SourcePage() {
   // Explainer graphics (shared/graphics.ts): planned from what is said when each clip is made, in this colour.
   const [withGraphics, setWithGraphics] = useState(false);
   const [color, setColor] = useState(DEFAULT_GRAPHICS_COLOR);
+  // The style: the one suggested for each moment's talk, unless the owner chooses one for all.
+  const [style, setStyle] = useState<GraphicStyle | "auto">("auto");
+  // The graphics planned for the moments looked at (free), so the preview shows what the clip will get.
+  const [plans, setPlans] = useState<Record<string, Graphics | "failed">>({});
+  const planning = useRef(new Set<string>());
   const [made, setMade] = useState<Record<string, Made>>({});
   const [scheduling, setScheduling] = useState(false);
   const [confirm, setConfirm] = useState(false);
@@ -228,11 +233,29 @@ export function SourcePage() {
   const waiting = !!source && (source.status === "checking" || source.speech === "pending" || !!source.wanted);
   usePoll(() => { void reload(); }, 4000, waiting || clips.some(making));
   const focused = moments.find((m) => momentKey(m) === focus) || null;
+  const focusedPlan = focused ? plans[momentKey(focused)] : undefined;
+  useEffect(() => {
+    if (!withGraphics || !source || !focused) return;
+    const k = momentKey(focused);
+    if (plans[k] || planning.current.has(k)) return;
+    planning.current.add(k);
+    planGraphics(source.id, focused.start, focused.end)
+      .then((g) => setPlans((p) => ({ ...p, [k]: g })))
+      .catch(() => setPlans((p) => ({ ...p, [k]: "failed" })))
+      .finally(() => planning.current.delete(k));
+  }, [withGraphics, source, focused, plans]);
+  /** A clip's spec with its planned graphics in the owner's colour and style; their title card takes the hook title's place. */
+  const dressed = (spec: HighlightSpec, planned: Graphics) => (planned.items.length
+    ? specSchema.parse({ ...spec, graphics: { ...planned, color, ...(style !== "auto" && { style }) }, ...(planned.items.some((g) => g.kind === "title") && { headline: null }) }) as HighlightSpec
+    : spec);
   const preview = useMemo(() => {
     if (!source || !focused) return null;
     const parsed = specSchema.safeParse(momentSpec(source.id, focused, options));
-    return parsed.success ? parsed.data as HighlightSpec : null;
-  }, [source, focused, options]);
+    if (!parsed.success) return null;
+    const spec = parsed.data as HighlightSpec;
+    return withGraphics && focusedPlan && focusedPlan !== "failed" ? dressed(spec, focusedPlan) : spec;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `dressed` reads only the colour and the style
+  }, [source, focused, options, withGraphics, focusedPlan, color, style]);
   const clipSource = useClipSource(id, focused?.start ?? 0, focused?.end ?? 1);
   if (error) return <main className="page"><p className="notice bad">{error}</p><Link className="link" to="/app/clips">Back to Clips</Link></main>;
   if (!source) return <div className="loading-page" role="status">Loading…</div>;
@@ -266,11 +289,11 @@ export function SourcePage() {
       keys.current.set(k, key);
       setMade((all) => ({ ...all, [k]: { state: "making" } }));
       try {
-        let spec = specSchema.parse(momentSpec(source.id, m, options));
+        let spec = specSchema.parse(momentSpec(source.id, m, options)) as HighlightSpec;
         if (withGraphics) {
-          // Planned from what is said in this moment; its title card takes the plain hook title's place.
-          const planned = await planGraphics(source.id, m.start, m.end);
-          if (planned.items.length) spec = specSchema.parse({ ...spec, graphics: { ...planned, color }, ...(planned.items.some((g) => g.kind === "title") && { headline: null }) });
+          // Planned from what is said in this moment: the plan the preview showed, when it was looked at.
+          const shown = plans[k];
+          spec = dressed(spec, shown && shown !== "failed" ? shown : await planGraphics(source.id, m.start, m.end));
         }
         const r = await post<{ id: string }>("/videos", { spec, idempotencyKey: key });
         setMade((all) => ({ ...all, [k]: { state: "made", id: r.id } }));
@@ -400,18 +423,25 @@ export function SourcePage() {
               <EditorSection title="Layout" hint="You can change it, and place the picture, for each clip afterwards.">
                 <LayoutPicker value={options.layout} onChange={(layout) => set({ layout })} />
               </EditorSection>
-              <Option title="Captions" about="What's said, word by word." checked={options.captions} onChange={(captions) => set({ captions })} />
+              <Option title="Captions" about="What's said, word by word. Turn this off if your video already has subtitles on it." checked={options.captions} onChange={(captions) => set({ captions })} />
               {options.captions && <CaptionStylePicker value={options.style} onChange={(style) => set({ style })} />}
-              <Option title="Hook title" about="The moment's title on screen for the first seconds." checked={options.title} onChange={(title) => set({ title })} />
+              <Option title="Hook title" about="The moment's title on screen for the first seconds. Turn this off if your video already shows a title." checked={options.title} onChange={(title) => set({ title })} />
               <Option title="Remove pauses" about="Long silences are cut out, picture and sound alike." checked={options.cuts} onChange={(cuts) => set({ cuts })} />
               {options.cuts && <Option title="Filler words too" about="Um, uh and erm go as well." checked={options.fillers} onChange={(fillers) => set({ fillers })} />}
               <Option title="Explainer graphics" about="A title card, labels on numbered points, lists that build up and key terms, planned from what is said and shown where it is said. You can change them in the clip afterwards."
                 checked={withGraphics} onChange={setWithGraphics} />
               {withGraphics && (
-                <label className="row small" style={{ gap: 8, alignItems: "center" }}>Their colour
-                  <input type="color" value={color} onChange={(e) => setColor(e.target.value)} aria-label="The graphics' colour" />
-                  <span className="muted">Your brand's colour works best. Planning takes a few seconds per clip.</span>
-                </label>
+                <div className="stack" style={{ gap: 10 }}>
+                  {!focusedPlan && focused && <p className="row small" role="status"><Spinner label="Planning" /> Reading what is said and choosing a style…</p>}
+                  {focusedPlan === "failed" && <p className="muted small">The graphics couldn't be planned for the preview. They are planned again when the clip is made.</p>}
+                  {focusedPlan && focusedPlan !== "failed" && !focusedPlan.items.length && <p className="muted small">Nothing in this moment called for a graphic.</p>}
+                  <GraphicStylePicker value={style === "auto" ? (focusedPlan && focusedPlan !== "failed" ? focusedPlan.style : "modern") : style} suggested={focusedPlan && focusedPlan !== "failed" ? focusedPlan.style : null} onChange={setStyle} />
+                  <p className="muted small">{style === "auto" ? "Each clip gets the style that suits what it is about. Choose one to use it for all of them." : "This style is used for every clip."}{style !== "auto" && <> <button type="button" className="link" onClick={() => setStyle("auto")}>Back to the suggested style</button></>}</p>
+                  <label className="row small" style={{ gap: 8, alignItems: "center" }}>Their colour
+                    <input type="color" value={color} onChange={(e) => setColor(e.target.value)} aria-label="The graphics' colour" />
+                    <span className="muted">Your brand's colour works best in Modern and Minimal.</span>
+                  </label>
+                </div>
               )}
               <CreditBlockNotice block={makeBlock} />
               <div className="row wrap between" style={{ gap: 12 }}>
