@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import worker from "../server/index";
-import { agentTools, DEFAULT_AGENT_MODEL, resetAgentStream } from "../server/agent";
+import { agentTools, DEFAULT_AGENT_MODEL, resetAgentStream, setAgentWaiting } from "../server/agent";
 import { AGENT_DAILY_FREE, AGENT_OPEN } from "../shared/agent";
 import { seal } from "../server/crypto";
 import { defaultSeriesSettings } from "../shared/series";
@@ -76,7 +76,8 @@ async function setup(overrides: Record<string, unknown> = {}) {
   const admin = () => sqlite.prepare("UPDATE users SET email='admin@example.com' WHERE id=?").run(user.id);
   /** A turn's events (server-sent: one JSON object per `data:` line). */
   const events = (r: { data: any }) => String(r.data).split("\n").filter((l) => l.startsWith("data:")).map((l) => JSON.parse(l.slice(5)));
-  const send = async (chat: string, text: string, cookie = user.cookie, zone?: string) => events(await call(worker, env, "POST", `/api/agent/chats/${chat}/messages`, { text, ...(zone && { zone }) }, cookie));
+  const send = async (chat: string, text: string, cookie = user.cookie, zone?: string, attachments?: string[]) =>
+    events(await call(worker, env, "POST", `/api/agent/chats/${chat}/messages`, { text, ...(zone && { zone }), ...(attachments && { attachments }) }, cookie));
   const decide = async (chat: string, id: string, decision: "confirm" | "decline", zone?: string) => events(await call(worker, env, "POST", `/api/agent/chats/${chat}/actions`, { id, decision, ...(zone && { zone }) }, user.cookie));
   const newChat = async () => (await call(worker, env, "POST", "/api/agent/chats", {}, user.cookie)).data.id as string;
   return { env, sqlite, user, script, asked, admin, send, decide, newChat };
@@ -535,6 +536,64 @@ describe("the assistant", () => {
     const busy = await send(chat, "And the middle one too");
     expect(busy.find((e) => e.event === "action")).toBeUndefined();
     expect(results(asked.at(-1))[0]).toMatchObject({ is_error: true, content: expect.stringContaining("isn't made yet") });
+  });
+
+  it("edits a video the owner attaches: waits until it is listened to, then cuts it whole with graphics once they confirm", async () => {
+    const { env, sqlite, user, script, asked, send, decide, newChat } = await setup();
+    setAgentWaiting(1, 30);
+    // A talk of five sentences, uploaded and checked, not listened to yet.
+    const words = Array.from({ length: 40 }, (_, i) => ({ text: i % 8 === 7 ? `end${i >> 3}.` : `word${i}`, start: i * 0.4, end: i * 0.4 + 0.3 }));
+    const video = crypto.randomUUID();
+    sqlite.prepare("INSERT INTO media_assets(id,user_id,kind,name,object_key,mime,bytes,duration,width,height,status,meta,created_at,updated_at) VALUES (?,?,'upload','Mortgage tips.mp4',?,'video/mp4',5000,16.5,1080,1920,'ready',?,1,1)")
+      .run(video, user.id, `media/${user.id}/${video}.mp4`, JSON.stringify({ hasAudio: true }));
+    await env.MEDIA.put(`media/${user.id}/${video}.mp4`, new Uint8Array(5000).fill(7), { httpMetadata: { contentType: "video/mp4" } });
+    const chat = await newChat();
+    // Attached to a message: the chat shows the file, the model reads which video it is and what to do first.
+    script.push(use(1, "prepare_video", { video }), say("I'm listening to your video. Ask me again in a moment."));
+    const first = await send(chat, "Edit this like a pro", user.cookie, undefined, [video]);
+    expect(done(first).items[0]).toMatchObject({ kind: "user", text: "Edit this like a pro", files: [{ id: video, name: "Mortgage tips.mp4" }] });
+    const told = asked[0].messages[0].content;
+    expect(told[0]).toEqual({ type: "text", text: "Edit this like a pro" });
+    expect(told[1].text).toContain(`"Mortgage tips.mp4", id ${video}, 17 seconds`);
+    expect(asked[0].system).toContain("prepare_video");
+    // Nobody had listened to it: listening starts (free), and the tool says it is not ready yet.
+    expect(env.CONTENT.created).toHaveLength(1);
+    expect(JSON.parse(results(asked[1])[0].content)).toMatchObject({ video, ready: false, note: expect.stringContaining("Call prepare_video again") });
+    // Someone else's video, or one that is gone, can't be attached.
+    expect((await call(worker, env, "POST", `/api/agent/chats/${chat}/messages`, { text: "And this", attachments: [crypto.randomUUID()] }, user.cookie)).status).toBe(400);
+    expect((await call(worker, env, "POST", `/api/agent/chats/${chat}/messages`, { text: "", attachments: [] }, user.cookie)).status).toBe(400);
+    // Its speech is found. Now it is ready, and short enough to edit whole.
+    sqlite.prepare("UPDATE media_assets SET meta=? WHERE id=?").run(JSON.stringify({ hasAudio: true, speech: { status: "found", at: 1, language: "bul" }, transcript: { language: "bul", words } }), video);
+    env.CONTENT.created.splice(0);
+    script.push(use(3, "prepare_video", { video }), use(4, "make_clip", { source: video, whole: true, graphics: true, color: "#12a37f" }, "Here is what it costs."));
+    const second = await send(chat, "Is it ready? Go ahead");
+    expect(JSON.parse(results(asked.at(-1))[0].content)).toMatchObject({ video, ready: true, language: "bul", wholeAsOneClip: true });
+    // Cutting it costs a credit: shown, nothing made.
+    expect(second.find((e) => e.event === "action").action).toMatchObject({ id: "call-4", tool: "make_clip", credits: 1, status: "pending" });
+    expect((sqlite.prepare("SELECT COUNT(*) AS n FROM videos").get() as any).n).toBe(0);
+    // Confirmed: the graphics are planned from what is said, and the whole video is made into one clip with them.
+    const model = env.AI.run;
+    env.AI.run = async (name: string, request: any) => (name === DEFAULT_AGENT_MODEL ? model(name, request) : {
+      status: "completed",
+      output_text: JSON.stringify({ title: { text: "Things the bank", accent: "never tells you" }, steps: [{ n: 1, label: "Step", from: 8, to: 23 }], lists: [], terms: [{ text: "APR", note: "the real price", full: true, from: 26, to: 31 }] }),
+    });
+    script.push(say("Your video is being edited."));
+    const confirmed = await decide(chat, "call-4", "confirm");
+    const made = sqlite.prepare("SELECT id,spec FROM videos").get() as any, spec = JSON.parse(made.spec);
+    expect(spec).toMatchObject({ format: "highlight", source: { assetId: video, start: 0, end: 16.5 }, headline: null, graphics: { color: "#12a37f" } });
+    expect(spec.graphics.items.map((g: any) => g.kind)).toEqual(["title", "step", "term"]);
+    expect(env.CONTENT.created).toHaveLength(1);
+    expect(done(confirmed).items.at(-2)).toMatchObject({ cards: [{ type: "video", id: made.id }], steps: [{ tool: "make_clip", ok: true }] });
+    // A message with only a video is a message; a video that hasn't been listened to gets no graphics.
+    const silent = crypto.randomUUID();
+    sqlite.prepare("INSERT INTO media_assets(id,user_id,kind,name,object_key,mime,bytes,duration,width,height,status,meta,created_at,updated_at) VALUES (?,?,'upload','B-roll.mp4',?,'video/mp4',5000,20,1080,1920,'ready',?,1,1)")
+      .run(silent, user.id, `media/${user.id}/${silent}.mp4`, JSON.stringify({ hasAudio: false }));
+    script.push(use(6, "prepare_video", { video: silent }), use(7, "make_clip", { source: silent, whole: true, graphics: true }), say("Nobody speaks in it."));
+    const third = await send(chat, "", user.cookie, undefined, [silent]);
+    expect(done(third).items.find((i: any) => i.files?.[0]?.id === silent)).toMatchObject({ kind: "user", text: "" });
+    expect(JSON.parse(results(asked.at(-2))[0].content)).toMatchObject({ ready: false, note: expect.stringContaining("Nobody speaks") });
+    expect(results(asked.at(-1))[0]).toMatchObject({ is_error: true, content: expect.stringContaining("hasn't been listened to") });
+    expect(third.find((e) => e.event === "action")).toBeUndefined();
   });
 
   it("starts a new series with review before posting on", () => {

@@ -5,6 +5,7 @@ import { Switch } from "../ui";
 import { LibraryPicker } from "./pickers";
 import { CaptionStylePicker, EditorSection } from "./CaptionPickers";
 import { ClipPreview, previewCuts, type ClipSource } from "./ClipPreview";
+import { GraphicsSection } from "./GraphicsEditor";
 import { keptDuration } from "../../shared/cuts";
 import { trackKey, type HighlightSpec } from "../../shared/formats";
 import {
@@ -283,6 +284,7 @@ export function HighlightEditor({ spec, onChange }: { spec: HighlightSpec; onCha
             </>
           )}
         </EditorSection>
+        {source.words.length > 0 && <GraphicsSection spec={spec} onChange={onChange} />}
         <EditorSection title="Music" hint="Played quietly under the voices.">
           <div className="row wrap" style={{ gap: 10 }}>
             <span className="small">{track ? track.name : spec.music ? "Your track" : "No music"}</span>

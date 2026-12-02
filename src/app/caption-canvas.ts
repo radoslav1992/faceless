@@ -1,6 +1,7 @@
 import type { CaptionDocument } from "../../shared/captions";
 import { animState, captionTimeline, type CaptionInterval, type CaptionItem, type CaptionText } from "../../shared/caption-scene";
 import { BASELINE, CAPTION_FAMILIES } from "../../shared/caption-fonts";
+import { iconPath } from "../../shared/icons";
 
 // Draws caption items (shared/caption-scene.ts: spoken captions; shared/overlay.ts: on-screen text) on a canvas with
 // the renderer's fonts (public/fonts, the files libass burns in) and the same keyframes, so the editor's preview moves
@@ -26,6 +27,14 @@ function roundedPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: num
   ctx.bezierCurveTo(x + w, y + h, x + w, y + h, x + w - r, y + h); ctx.lineTo(x + r, y + h);
   ctx.bezierCurveTo(x, y + h, x, y + h, x, y + h - r); ctx.lineTo(x, y + r);
   ctx.bezierCurveTo(x, y, x, y, x + r, y); ctx.closePath();
+}
+const iconShapes = new Map<string, Path2D>();
+/** An icon's strokes as a canvas path on its 24-unit grid (the library's path data is SVG path data). */
+function iconShape(id: string) {
+  let shape = iconShapes.get(id);
+  const d = iconPath(id);
+  if (!shape && d) { shape = new Path2D(d); iconShapes.set(id, shape); }
+  return shape;
 }
 let scratch: HTMLCanvasElement | null = null;
 /** Letters with only their border (hollow): stroked, then the inside cut out, on a scratch canvas. */
@@ -62,6 +71,13 @@ export function drawCaptionItem(ctx: CanvasRenderingContext2D, item: CaptionItem
   if (item.kind === "box") {
     ctx.fillStyle = item.color;
     roundedPath(ctx, item.fromLeft ? 0 : -item.w / 2, -item.h / 2, item.w, item.h, item.radius); ctx.fill();
+  } else if (item.kind === "icon") {
+    const shape = iconShape(item.icon), k = item.size / 24;
+    if (shape) {
+      ctx.scale(k, k); ctx.translate(-12, -12);
+      ctx.strokeStyle = item.color; ctx.lineWidth = item.width / k; ctx.lineCap = "round"; ctx.lineJoin = "round";
+      ctx.stroke(shape);
+    }
   } else if (item.kind === "tail") {
     ctx.fillStyle = item.color; ctx.beginPath();
     item.points.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));

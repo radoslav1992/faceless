@@ -2,6 +2,7 @@ import type { CaptionDocument } from "../shared/captions";
 import { animState, captionTimeline, textLayerItems, type CaptionItem } from "../shared/caption-scene";
 import { ASS_SIZE, CAPTION_FAMILIES } from "../shared/caption-fonts";
 import { watermarkPlacement, type TextLayer } from "../shared/layers";
+import { iconStrokes } from "../shared/icons";
 export function renderDimensions(doc: CaptionDocument) {
   const short = doc.resolution === "1080p" ? 1080 : 720;
   const [a, b] = doc.format.split(":").map(Number);
@@ -19,10 +20,39 @@ function roundedDrawing(w: number, h: number, radius: number) {
   return `m ${n(r)} 0 l ${n(w - r)} 0 b ${n(w)} 0 ${n(w)} 0 ${n(w)} ${n(r)} l ${n(w)} ${n(h - r)} b ${n(w)} ${n(h)} ${n(w)} ${n(h)} ${n(w - r)} ${n(h)} ` +
     `l ${n(r)} ${n(h)} b 0 ${n(h)} 0 ${n(h)} 0 ${n(h - r)} l 0 ${n(r)} b 0 0 0 0 ${n(r)} 0`;
 }
+/**
+ * An icon as an ASS drawing, `size` px for its 24-unit grid. A drawing is a filled shape, so every stroke is traced
+ * there and back: a shape without an inside, whose border (\bord, half the line's width on each side) is the line.
+ */
+const iconDrawings = new Map<string, string>();
+function iconDrawing(icon: string, size: number) {
+  const key = `${icon}:${Math.round(size * 10)}`, known = iconDrawings.get(key);
+  if (known !== undefined) return known;
+  const k = size / 24, p = (x: number, y: number) => `${num(x * k)} ${num(y * k)}`;
+  let out = "";
+  for (const { start, segments } of iconStrokes(icon)) {
+    if (!segments.length) continue;
+    out += `m ${p(start[0], start[1])} `;
+    const ends: [number, number][] = [start];
+    for (const s of segments) {
+      out += s.length === 2 ? `l ${p(s[0], s[1])} ` : `b ${p(s[0], s[1])} ${p(s[2], s[3])} ${p(s[4], s[5])} `;
+      ends.push(s.length === 2 ? [s[0], s[1]] : [s[4], s[5]]);
+    }
+    for (let i = segments.length - 1; i >= 0; i--) {
+      const s = segments[i], to = ends[i];
+      out += s.length === 2 ? `l ${p(to[0], to[1])} ` : `b ${p(s[2], s[3])} ${p(s[0], s[1])} ${p(to[0], to[1])} `;
+    }
+  }
+  if (iconDrawings.size > 400) iconDrawings.clear();
+  iconDrawings.set(key, out.trim());
+  return out.trim();
+}
 /** Override tags for an item's look at one moment (scale and opacity are what animations change). */
 function lookTags(item: CaptionItem, state: ReturnType<typeof animState>) {
   const alpha = (item.alpha ?? 1) * state.alpha;
   const scale = `\\fscx${num(100 * state.scale * state.sx)}\\fscy${num(100 * state.scale)}`;
+  // An icon is all border: its inside stays clear.
+  if (item.kind === "icon") return `${scale}\\1a&HFF&\\3a${assAlpha(alpha)}`;
   if (item.kind !== "text") return `${scale}\\1a${assAlpha(alpha)}`;
   const fill = item.fill === null ? "\\1a&HFF&" : `\\1a${assAlpha(alpha * (item.fillAlpha ?? 1))}`;
   return `${scale}${fill}${item.border ? `\\3a${assAlpha(alpha * (item.border.alpha ?? 1))}` : ""}`;
@@ -51,6 +81,16 @@ function itemEvents(item: CaptionItem, from: number, to: number, time: (s: numbe
     } else if (item.kind === "box") {
       tags = `\\an${item.fromLeft ? 4 : 5}${place}\\p1\\1c${assColor(item.color)}\\bord0\\shad0${rotate}${blur}${start}${change}`;
       body = roundedDrawing(item.w, item.h, item.radius) + "{\\p0}";
+    } else if (item.kind === "icon") {
+      const drawing = iconDrawing(item.icon, item.size);
+      if (!drawing) continue;
+      // Placed by its grid's top left corner (a drawing's own box depends on its strokes), which moves as it grows
+      // so that the centre stays where it is.
+      const corner = (s: typeof s0) => [item.x + s.dx - (item.size * s.scale * s.sx) / 2, item.y + s.dy - (item.size * s.scale) / 2];
+      const [ax, ay] = corner(s0), [bx, by] = corner(s1);
+      const at = Math.abs(bx - ax) > .05 || Math.abs(by - ay) > .05 ? `\\move(${num(ax)},${num(ay)},${num(bx)},${num(by)})` : `\\pos(${num(ax)},${num(ay)})`;
+      tags = `\\an7${at}\\p1\\3c${assColor(item.color)}\\bord${num(item.width / 2)}\\shad0${start}${change}`;
+      body = drawing + "{\\p0}";
     } else {
       const xs = item.points.map((p) => p[0]), ys = item.points.map((p) => p[1]), minX = Math.min(...xs), minY = Math.min(...ys);
       tags = `\\an7\\pos(${num(minX + item.x + s0.dx)},${num(minY + item.y + s0.dy)})\\p1\\1c${assColor(item.color)}\\bord0\\shad0${blur}${start}`;

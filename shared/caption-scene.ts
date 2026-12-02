@@ -33,7 +33,12 @@ export type CaptionBox = Base & {
 };
 /** A filled triangle (the bubble's tail), in absolute coordinates. */
 export type CaptionTail = Base & { kind: "tail"; points: [number, number][]; color: string; blur?: number };
-export type CaptionItem = CaptionText | CaptionBox | CaptionTail;
+/**
+ * An icon of the library (shared/icons.ts), stroked: its centre at the anchor, `size` px wide and high, lines
+ * `width` px thick. An id the library doesn't have draws nothing.
+ */
+export type CaptionIcon = Base & { kind: "icon"; icon: string; size: number; color: string; width: number; blur?: number };
+export type CaptionItem = CaptionText | CaptionBox | CaptionTail | CaptionIcon;
 export type CaptionInterval = { start: number; end: number; items: CaptionItem[] };
 
 const DARK = "#121612", SHADOW = "#000000";

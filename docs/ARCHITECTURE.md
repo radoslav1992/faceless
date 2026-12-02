@@ -903,8 +903,8 @@ to the model, so a free account has 15 a day and a paid one 200.
 - **Tools**: those of the API and MCP server under the same names (`callTool` in `server/api.ts`: video types,
   videos, series, long videos, clips, the account), and the assistant's own: `list_voices`, `search_library`,
   `list_my_files`, `show_media`, `suggest_replies` (answers to tap under a question; it ends the turn), `write_draft`,
-  `get_draft`, `edit_draft`, `make_video`, `animate_video`, `list_channels`, `publish_video`, `list_posts`,
-  `load_skill`. Its instructions have it ask for a video's length before the
+  `get_draft`, `edit_draft`, `make_video`, `animate_video`, `prepare_video`, `list_channels`, `publish_video`,
+  `list_posts`, `load_skill`. Its instructions have it ask for a video's length before the
   first draft (a second costs credits), once, with answers to tap. A draft is the
   writer's (`draftVideo`, with Create's limits), kept in `agent_drafts`; it opens in the editor
   (`/app/create?template=…&agentDraft=…`) and is made once, however often that is asked (`video_id`).
@@ -935,6 +935,41 @@ to the model, so a free account has 15 a day and a paid one 200.
   stored chat never carries a thinking block made under other instructions (a deploy, a changed skill); a request
   the provider refuses is asked once more without the turn's thinking. Calls left open by a lost connection are
   answered as interrupted when the owner next writes. The model reads the latest 80 messages, from a whole turn on.
+
+## Explainer graphics on a clip
+
+What an editor adds by hand to a talking video, planned from its transcript (`shared/graphics.ts`,
+`server/graphics.ts`, a clip's `graphics`): a **title card** over the hook, a **step label** while a numbered point
+runs, a **list** that builds up as its items are named (beside the speaker, or full-screen), a **key term** shown
+large. One brand colour for all of them.
+
+- **Planned** by the writer model from the words of the clip's moment, each word with its number
+  (`numberedTranscript`): the model answers with word numbers, `acceptGraphics` turns them into moments on the
+  source's clock and keeps only what fits (words that exist, lists of two to four things, lists and terms one after
+  another, never over each other). Free, 40 an hour (`POST /api/highlights/sources/:id/graphics`). The video's
+  speech must be known.
+- **Stored** on the source's clock, like the moment itself, so trimming the clip or cutting its pauses keeps every
+  graphic at its words (`snapCutTime`: one that begins in a pause that was cut comes in where the clip goes on).
+- **Drawn** with the captions' own items (`graphicScenes` → boxes, text and keyframes of `shared/caption-scene.ts`):
+  the browser preview and the render show the same thing, under the captions. A full-screen graphic washes the
+  footage in a dark shade of the colour. No new renderer operation.
+- **Icons**: a title card, a list (its heading and each item) and a key term can carry an icon of the **icon
+  library** (`shared/icons.ts`): 168 line icons in nine categories, each with the words it is found by. They are
+  Lucide's (ISC licence, the set the interface uses), turned by `scripts/build-icons.mjs` into path data of moves,
+  lines and cubic curves on a 24-unit grid. The browser strokes that as a canvas path; the renderer draws it as an
+  ASS drawing in which every stroke is traced there and back, so the shape has no inside and its border is the line
+  (`iconDrawing` in `server/caption-ass.ts`). The planner is given the library (ids and what each shows) and may
+  choose from it or leave an icon out; an id the library doesn't have is dropped, and a list has icons on every item
+  or on none. The editor's picker searches the library in the site's language and in English. To add an icon: one
+  line in the script's list, run it, and add the label's translation.
+- **Made** with a clip on request: the Clips page's **Explainer graphics** option, the editor's **Graphics** section
+  (plan again, change the colour and every text, full-screen or not, remove one), `make_clip` with `graphics: true`
+  (the API, the MCP server, the assistant). A title card takes the plain hook title's place.
+- **The whole video**: a video of up to three minutes that was listened to is offered as one clip (the first
+  "moment" on its Clips page; `make_clip` with `whole: true`): edited as it is, not cut into moments.
+- **In the assistant**: a video is attached to a message with the paperclip (the owner's upload; the model is told
+  its name and id), `prepare_video` waits until it is checked and listened to (`listenTo`: free speech finding
+  without a search for moments), then `make_clip` waits for the owner's confirmation as always.
 
 ## Safety and privacy
 

@@ -63,3 +63,11 @@
   .agent-dots i { animation: none; opacity: 0.8; }
   .agent-words.writing > :last-child::after, .agent-words.writing > ul:last-child > li:last-child::after { animation: none; }
 }
+
+/* Videos attached to a message: in the box before it is sent, and in the message after. */
+.agent-attachments { display: flex; flex-wrap: wrap; gap: 8px; max-width: 860px; width: 100%; margin: 0 auto; padding: 8px 0 0; }
+.agent-file { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 4px 6px 4px 10px; border: 1px solid var(--line-2); border-radius: 999px; background: var(--surface); font-size: 13.5px; }
+.agent-file.bad { border-color: rgba(255, 107, 111, 0.5); }
+.agent-file-name, .agent-bubble .agent-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+.agent-bubble .agent-file { padding: 4px 10px; margin: 0 6px 6px 0; }
+.agent-bubble:has(.agent-file) { display: flex; flex-direction: column; align-items: flex-start; }
