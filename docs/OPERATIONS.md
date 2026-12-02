@@ -124,7 +124,12 @@ under `/api/admin` answers 404 to anyone else.
   numbered points, lists that build up and key terms, planned from what is said (the writer model, free) and shown
   where it is said, in a colour the customer picks. Every graphic can be changed in the clip's editor. In the
   **Assistant** a video is attached with the paperclip and edited by asking; the clip still costs 1 credit per
-  started minute and is confirmed first. The graphics can carry icons from a built-in **icon library** (168 line
+  started minute and is confirmed first. They come in four **styles** (Modern, Classic, Bold, Minimal): the AI
+  suggests the one that suits the talk (Classic for history, for instance) and the customer can choose another, on
+  the Clips page before the clip is made or in its editor after. Cards beside the speaker sit in the lower third so
+  they don't cover a face; the editor can move them to the top. A video that **already has subtitles** would get a
+  second set: the Clips page says to switch Captions off for it, and the assistant asks before it makes the clip
+  (nothing detects burned-in subtitles automatically). The graphics can carry icons from a built-in **icon library** (168 line
   icons: money, work, home, health, travel, tech, learning, time, signs): the AI picks one where it fits, and the
   customer changes it in the clip's editor (a searchable picker). The graphics are templates drawn by the renderer,
   not hand-made motion design: no custom illustrations, and customers can't upload their own graphics yet. New
