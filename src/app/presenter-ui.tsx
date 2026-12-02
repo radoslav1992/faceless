@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { t } from "../../shared/i18n";
 import { Check, UserRound } from "lucide-react";
 import { Modal } from "../ui";
 import { useAvatars } from "../lib";
@@ -63,7 +64,7 @@ export function PresenterSection({ spec, onChange }: { spec: StorySpec; onChange
             <div className="seg small-seg" role="group" aria-label="Presenter quality">
               {presenterQualities.map((q) => (
                 <button key={q} type="button" aria-pressed={p.quality === q} disabled={!offered.includes(q) && p.quality !== q} onClick={() => set({ quality: q })}>
-                  {presenterQualityInfo[q].name} · {creditsLabel(PRESENTER_CREDITS[q])} per {PRESENTER_SECONDS} s
+                  {`${t(presenterQualityInfo[q].name)} · ${creditsLabel(PRESENTER_CREDITS[q])} per ${PRESENTER_SECONDS} s`}
                 </button>
               ))}
             </div>

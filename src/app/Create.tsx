@@ -153,7 +153,7 @@ function PresenterField({ avatar, quality, onChange, admin }: { avatar: Avatar |
       <div className="seg small-seg" role="group" aria-label="Presenter quality" style={{ marginTop: 8 }}>
         {presenterQualities.map((q) => (
           <button key={q} type="button" aria-pressed={quality === q} disabled={!avatar?.qualities.includes(q)} onClick={() => avatar && onChange(avatar, q)}>
-            {presenterQualityInfo[q].name} · {creditsLabel(PRESENTER_CREDITS[q])} per {PRESENTER_SECONDS} s
+            {`${say(presenterQualityInfo[q].name)} · ${creditsLabel(PRESENTER_CREDITS[q])} per ${PRESENTER_SECONDS} s`}
           </button>
         ))}
       </div>
