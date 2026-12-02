@@ -425,6 +425,17 @@ or quality make it again. It costs 1 credit per started 5 seconds of the voice i
 (`presenterCredits`, HeyGen bills about $0.04 and $0.12 a second), on top of the video. Not offered for series or the
 API yet.
 
+A presenter is added three ways: in the editor's **On-screen presenter** section; with a draft (`POST
+/api/story/draft` takes `presenter: { avatarId, quality?, layout? }`, checked by `draftPresenter`: an avatar that is
+offered, in a quality it has; never with an ad, a background clip or a cinematic video); and by the assistant (below).
+The **Avatar video** type (template `avatar`, `presenter: true` in `shared/templates.ts`) is a video with a presenter
+on camera the whole time (`layout: "full"`): Create asks who says it (the first avatar offered until one is chosen,
+with a voice of the same gender), in which quality, and what: a topic the writer turns into a piece to camera, or the
+owner's own words, said as written. Its draft has no title card (it would sit on the face) and no sound effects; no
+pictures are made or paid for. The type is offered where presenters are (the gallery shows it when
+`/api/public/avatars` has any; an administrator always sees it), so it is not on the public pages
+(`openTemplateIds`), not a series' and not the API's.
+
 **Library** (`server/library.ts`, `library_items`, Admin → Library in `src/app/AdminLibrary.tsx` and
 `server/routes/admin-library.ts`). Music, clips, pictures and sound effects (`sfx`) shared by everyone, with a name,
 a description, a genre (music) or category (the others; `shared/library.ts` suggests a list, administrators may write
@@ -903,12 +914,16 @@ to the model, so a free account has 15 a day and a paid one 200.
   (`busy_until`); 40 turns an hour per person, and 200 a day on a paid plan, 15 on the free one.
 - **Tools**: those of the API and MCP server under the same names (`callTool` in `server/api.ts`: video types,
   videos, series, long videos, clips, the account), and the assistant's own: `list_voices`, `search_library`,
-  `list_my_files`, `show_media`, `suggest_replies` (answers to tap under a question; it ends the turn), `write_draft`,
+  `list_my_files`, `list_presenters`, `show_media`, `suggest_replies` (answers to tap under a question; it ends the turn), `write_draft`,
   `get_draft`, `edit_draft`, `make_video`, `animate_video`, `prepare_video`, `plan_graphics`, `list_channels`,
   `publish_video`, `list_posts`, `load_skill`. Its instructions have it ask for a video's length before the
   first draft (a second costs credits), once, with answers to tap. A draft is the
   writer's (`draftVideo`, with Create's limits), kept in `agent_drafts`; it opens in the editor
   (`/app/create?template=…&agentDraft=…`) and is made once, however often that is asked (`video_id`).
+  **Presenters**: `list_presenters` gives the avatars offered and what one costs (none: the site offers none, and it
+  says so); `show_media` shows them as pictures; `write_draft` takes `presenter` (an avatar's id), `presenter_quality`
+  and `presenter_layout`, and type `avatar` for a video with the presenter on camera the whole time; `edit_draft`
+  adds, changes or removes a draft's presenter. The draft's price includes the presenter, and its card names them.
 - **What it shows**: a tool's result can carry cards (`Card`): media to look at or play (a picture, a clip, music, a
   sound, a voice: only what the owner is offered, checked on the server), a draft with its scenes and cost, a video
   that updates itself while it is made.

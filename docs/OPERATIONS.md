@@ -180,7 +180,11 @@ under `/api/admin` answers 404 to anyone else.
   only add your own avatars of people who agreed to be offered here. Each shows the qualities HeyGen can animate it in (Regular:
   Avatar IV; High: Avatar V); the refresh button reads them again. Rename, order or hide them; one a video has can only
   be hidden. Every presenter video is billed to the HeyGen account's API credits (about $0.04 a second in regular
-  quality, $0.12 in high), while people pay 1 or 3 credits per 5 seconds.
+  quality, $0.12 in high), while people pay 1 or 3 credits per 5 seconds. Once at least one presenter is offered,
+  Create shows the **Avatar video** type (a presenter on camera the whole video, saying a topic the AI writes up or
+  the customer's own words), the editor shows **On-screen presenter** for other narrated videos, and the assistant
+  offers presenters. With none offered, customers see none of the three; an administrator still sees the Avatar video
+  type, with a note to add presenters.
 - **Library**: the shared music, clips, pictures and sound effects people search and pick from. **Make a sound
   effect** has ElevenLabs make takes from a description or an idea, to listen to and **Save to library** (each take is
   billed by ElevenLabs; "isn't set up" means the key lacks the Sound Effects permission or credits). Sound effects made

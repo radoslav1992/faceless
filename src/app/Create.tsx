@@ -3,20 +3,22 @@ import { SITE } from "../../shared/site";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ArrowLeft, ImagePlus, Link2, Repeat, Search, Wand2, X } from "lucide-react";
-import { api, errorText, fileUrl, newKey, post, useAuth } from "../lib";
+import { api, errorText, fileUrl, newKey, post, useAuth, useAvatars, useVoices } from "../lib";
 import { Switch, useToast } from "../ui";
 import { StyleArt } from "../art";
 import { ExampleVideo, useExamples } from "../examples";
 import { StoryStylePicker } from "./StoryStyles";
 import { VideoEditor } from "./EditVideo";
 import { creditBlock, CreditBlockNotice, MediaPicker, MusicChoice, UploadButton, useOfferedVoice, VoiceSelect } from "./pickers";
-import { categories, isTemplate, isTest, templateIds, templates, type CategoryId, type TemplateId } from "../../shared/templates";
+import { AvatarFace, AvatarPicker } from "./presenter-ui";
+import { categories, isPresenter, isTemplate, isTest, seriesTemplates, templateIds, templates, type CategoryId, type TemplateId } from "../../shared/templates";
+import { presenterQualities, presenterQualityInfo, type Avatar, type PresenterQuality } from "../../shared/presenter";
 import { adCredits, adLengths, adModelNames, adModels, oneShotOf, PRODUCT_PHOTOS_MAX, type AdModel } from "../../shared/ad";
 import { PEOPLE_PHOTOS_MAX, PEOPLE_PHOTOS_OPEN, takesPeople } from "../../shared/people";
 import { languages, type MusicMood } from "../../shared/series";
 import { specCredits, type StorySpec } from "../../shared/formats";
 import { STORY_MAX_CHARS, storyStyles, type StoryStyle } from "../../shared/story";
-import { CLIP_CREDITS, CLIP_SECONDS, clipModelNames, creditsLabel, SECONDS_PER_CREDIT, videoCredits, type ClipModel, type ClipQuality } from "../../shared/credits";
+import { CLIP_CREDITS, CLIP_SECONDS, PRESENTER_CREDITS, PRESENTER_SECONDS, clipModelNames, creditsLabel, presenterCredits, SECONDS_PER_CREDIT, speechSeconds, videoCredits, type ClipModel, type ClipQuality } from "../../shared/credits";
 import "./create.css";
 
 // Create: pick a faceless style, say what the video is about, get a free draft (the script and what every picture
@@ -27,10 +29,12 @@ const lengths = [30, 45, 60, 90];
 
 function Gallery({ onPick, admin }: { onPick: (id: TemplateId) => void; admin: boolean }) {
   const examples = useExamples();
+  const { avatars } = useAvatars();
   const [category, setCategory] = useState<CategoryId | "all">("all");
   const [query, setQuery] = useState("");
   // A style still being tested (none now) is an administrator's to see; a category shows when it has a style to show.
-  const offered = templateIds.filter((id) => admin || !isTest(id));
+  // An avatar video is offered where presenters are (an administrator sees it before, to set them up).
+  const offered = templateIds.filter((id) => (admin || !isTest(id)) && (!isPresenter(id) || admin || avatars.length > 0));
   const shown = offered.filter((id) => (category === "all" || templates[id].category === category) &&
     (!query.trim() || `${templates[id].name} ${templates[id].short}`.toLowerCase().includes(query.trim().toLowerCase())));
   return (
@@ -48,7 +52,7 @@ function Gallery({ onPick, admin }: { onPick: (id: TemplateId) => void; admin: b
               <span className="art">
                 {"popular" in t && t.popular && <span className="chip solid pop">Popular</span>}
                 {isTest(id) && <span className="chip solid pop">Admin test</span>}
-                {examples[id] ? <ExampleVideo example={examples[id]} /> : <StyleArt style={t.style} />}
+                {examples[id] ? <ExampleVideo example={examples[id]} /> : isPresenter(id) && avatars[0]?.preview ? <img src={avatars[0].preview} alt="" loading="lazy" /> : <StyleArt style={t.style} />}
               </span>
               <strong>{t.name}</strong>
               <small>{t.short}</small>
@@ -106,6 +110,8 @@ type Form = {
   photos: string[]; productName: string; adModel: AdModel;
   /** Photos of the people a greeting is for (shared/people.ts), and the owner's word that they may use them. */
   people: string[]; peopleConsent: boolean;
+  /** An avatar video (shared/presenter.ts): who says it and how well animated, and whether the words are the owner's own. */
+  avatarId: string; presenterQuality: PresenterQuality; ownWords: boolean;
 };
 /** Text that reads like a whole story rather than a topic: long, or several lines. */
 const storyLike = (text: string) => text.trim().length >= 280 || text.trim().split(/\n\s*\n|\n/).filter(Boolean).length >= 4;
@@ -117,8 +123,45 @@ export function mashupParts(prompt: string): { animal: string; object: string } 
 const formFor = (id: TemplateId, prompt = ""): Form => {
   const t = templates[id];
   const mashup = t.kind === "mashup" ? mashupParts(prompt) : { animal: "", object: "" };
-  return { prompt, script: "", title: "", ...mashup, seconds: t.seconds, language: SITE.narration, voiceId: t.voice, style: t.style, music: t.music, musicTrackId: null, subject: "", sounds: true, film: false, filmQuality: "regular", filmModel: "", photos: [], productName: "", adModel: "minimax", people: [], peopleConsent: false };
+  return { prompt, script: "", title: "", ...mashup, seconds: t.seconds, language: SITE.narration, voiceId: t.voice, style: t.style, music: t.music, musicTrackId: null, subject: "", sounds: true, film: false, filmQuality: "regular", filmModel: "", photos: [], productName: "", adModel: "minimax", people: [], peopleConsent: false, avatarId: "", presenterQuality: "regular", ownWords: false };
 };
+
+/**
+ * Who says an avatar video: the presenter chosen (the first one offered until then) and the quality it is animated in.
+ */
+function PresenterField({ avatar, quality, onChange, admin }: { avatar: Avatar | undefined; quality: PresenterQuality; onChange: (avatar: Avatar, quality: PresenterQuality) => void; admin: boolean }) {
+  const { avatars, loading } = useAvatars();
+  const [picking, setPicking] = useState(false);
+  if (!loading && !avatars.length) {
+    return (
+      <p className="notice warn small">
+        On-screen presenters aren't offered on this site right now.
+        {admin && <> Add them in <Link className="link" to="/app/admin?tab=avatars">Admin → Presenters</Link> (it needs the HeyGen key).</>}
+      </p>
+    );
+  }
+  return (
+    <div className="field"><span>Presenter</span>
+      <div className="presenter-current">
+        <AvatarFace avatar={avatar} />
+        <span className="grow" style={{ minWidth: 0 }}>
+          <span className="name" translate="no">{avatar?.name ?? "…"}</span>
+          <span className="small muted">AI presenter</span>
+        </span>
+        <button type="button" className="btn sm" disabled={loading} onClick={() => setPicking(true)}>Change</button>
+      </div>
+      <div className="seg small-seg" role="group" aria-label="Presenter quality" style={{ marginTop: 8 }}>
+        {presenterQualities.map((q) => (
+          <button key={q} type="button" aria-pressed={quality === q} disabled={!avatar?.qualities.includes(q)} onClick={() => avatar && onChange(avatar, q)}>
+            {presenterQualityInfo[q].name} · {creditsLabel(PRESENTER_CREDITS[q])} per {PRESENTER_SECONDS} s
+          </button>
+        ))}
+      </div>
+      <span className="hint">{presenterQualityInfo[quality].note}. The presenter speaks the voice you choose below, lip-synced to it, on camera the whole video.</span>
+      {picking && <AvatarPicker value={avatar?.id ?? ""} onClose={() => setPicking(false)} onPick={(a) => { setPicking(false); onChange(a, a.qualities.includes(quality) ? quality : a.qualities[0]); }} />}
+    </div>
+  );
+}
 
 export function Create() {
   const { user, refresh } = useAuth();
@@ -164,6 +207,25 @@ export function Create() {
   useOfferedVoice(form.voiceId, (voiceId) => set({ voiceId }));
   const left = user ? Math.max(0, user.limit - user.used) : null;
   const t = template ? templates[template] : null;
+  // An avatar video (shared/presenter.ts): a presenter says the words on camera. The first one offered until one is chosen.
+  const avatarVideo = !!template && isPresenter(template);
+  const { avatars } = useAvatars();
+  const { voices } = useVoices();
+  const avatar = avatarVideo ? avatars.find((a) => a.id === form.avatarId) ?? avatars[0] : undefined;
+  const presenterQuality: PresenterQuality = avatar && !avatar.qualities.includes(form.presenterQuality) ? avatar.qualities[0] : form.presenterQuality;
+  /** The presenter chosen; a voice of the other gender gives way to the first one that suits them. */
+  const setPresenter = (a: Avatar, quality: PresenterQuality) => {
+    const voice = voices.find((v) => v.id === form.voiceId);
+    const suited = a.gender && voice?.gender && voice.gender !== "neutral" && voice.gender !== a.gender ? voices.find((v) => v.gender === a.gender) : undefined;
+    set({ avatarId: a.id, presenterQuality: quality, ...(suited && { voiceId: suited.id }) });
+  };
+  // Until one is chosen, the first presenter offered is, with a voice that suits them.
+  useEffect(() => {
+    if (avatarVideo && !form.avatarId && avatars.length && voices.length) setPresenter(avatars[0], avatars[0].qualities.includes("regular") ? "regular" : avatars[0].qualities[0]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once the presenters and the voices are known
+  }, [avatarVideo, form.avatarId, avatars.length, voices.length]);
+  // What the presenter says for, before the draft: the length chosen, or the owner's own words' length.
+  const spoken = avatarVideo && form.ownWords ? speechSeconds(form.script) : form.seconds;
   // Any video can be cinematic, except a story over one background clip (it has no scenes to film).
   const ad = t?.kind === "ad";
   // A model that films the whole ad in one shot (shared/ad.ts), and what that allows.
@@ -171,11 +233,11 @@ export function Create() {
   const offeredModels = adModels.filter((m) => !user?.adModels || user.adModels.includes(m));
   const adModel: AdModel = offeredModels.includes(form.adModel) ? form.adModel : offeredModels[0] ?? "minimax";
   const oneShot = ad ? oneShotOf(adModel) : undefined;
-  const canFilm = !!t && t.kind !== "backdrop" && !ad;
+  const canFilm = !!t && t.kind !== "backdrop" && !ad && !avatarVideo;
   // Photos of the people a greeting is for (shared/people.ts): a test, for administrators.
   const withPeople = !!template && takesPeople(template) && (PEOPLE_PHOTOS_OPEN || !!user?.admin);
   const cinematic = canFilm && form.film;
-  const ready = !!t && (ad ? form.photos.length > 0 && form.prompt.trim().length >= 2 : t.kind === "script" ? form.script.trim().length >= 20 : t.kind === "mashup" ? true : t.kind === "backdrop" ? true : form.prompt.trim().length >= 2 || template === "random");
+  const ready = !!t && (avatarVideo ? !!avatar && (form.ownWords ? form.script.trim().length >= 20 : form.prompt.trim().length >= 2) : ad ? form.photos.length > 0 && form.prompt.trim().length >= 2 : t.kind === "script" ? form.script.trim().length >= 20 : t.kind === "mashup" ? true : t.kind === "backdrop" ? true : form.prompt.trim().length >= 2 || template === "random");
   const peopled = withPeople && form.people.length > 0;
   /** Reads the product's page: its photos join the ones chosen, its name and words fill what is still empty. */
   const readPage = async () => {
@@ -196,8 +258,9 @@ export function Create() {
     setWriting(true);
     try {
       const { spec: draft } = await post<{ spec: StorySpec }>("/story/draft", {
-        template, prompt: form.prompt, script: form.script, title: form.title, mashup: { animal: form.animal, object: form.object },
-        seconds: form.seconds, language: form.language, voiceId: form.voiceId, style: form.style, music: form.music, subject: form.subject, sounds: form.sounds,
+        template, prompt: form.prompt, script: avatarVideo && !form.ownWords ? "" : form.script, title: form.title, mashup: { animal: form.animal, object: form.object },
+        seconds: form.seconds, language: form.language, voiceId: form.voiceId, style: form.style, music: form.music, subject: avatarVideo ? "" : form.subject, sounds: form.sounds && !avatarVideo,
+        ...(avatarVideo && avatar && { presenter: { avatarId: avatar.id, quality: presenterQuality } }),
         ...(form.musicTrackId && { musicTrackId: form.musicTrackId }),
         ...(cinematic && { film: { quality: form.filmQuality, ...(form.filmModel && { model: form.filmModel }) } }),
         ...(ad && { product: { assets: form.photos, name: form.productName, model: adModel } }),
@@ -211,7 +274,8 @@ export function Create() {
       setWriting(false);
     }
   };
-  const cost = useMemo(() => (spec ? specCredits(spec, true) : ad ? adCredits(form.seconds, adModel) : videoCredits(form.seconds)), [spec, form.seconds, adModel, ad]);
+  const cost = useMemo(() => (spec ? specCredits(spec, true) : ad ? adCredits(form.seconds, adModel) : avatarVideo ? videoCredits(spoken) + presenterCredits(spoken, presenterQuality) : videoCredits(form.seconds)),
+    [spec, form.seconds, adModel, ad, avatarVideo, spoken, presenterQuality]);
   const block = user ? creditBlock(user, cost) : null;
   const make = async () => {
     if (!spec) return;
@@ -265,7 +329,7 @@ export function Create() {
           <h1 style={{ marginTop: 8 }}>{t.name}</h1>
           <p>{t.short}. You'll see the script before anything is made.</p>
         </div>
-        {t.kind !== "script" && !ad && <Link className="btn" to={`/app/series/new?template=${template}`}><Repeat size={16} aria-hidden="true" /> Make it a series</Link>}
+        {seriesTemplates.includes(template) && <Link className="btn" to={`/app/series/new?template=${template}`}><Repeat size={16} aria-hidden="true" /> Make it a series</Link>}
       </div>
       <div className="brief-grid">
         <div className="card stack">
@@ -323,7 +387,29 @@ export function Create() {
               </label>
             </>
           )}
-          {(t.kind === "story" || t.kind === "pov") && (
+          {avatarVideo && (
+            <>
+              <PresenterField avatar={avatar} quality={presenterQuality} onChange={setPresenter} admin={!!user?.admin} />
+              <div className="field"><span>What the presenter says</span>
+                <div className="seg" role="group" aria-label="What the presenter says">
+                  <button type="button" aria-pressed={!form.ownWords} onClick={() => set({ ownWords: false })}>Write it for me</button>
+                  <button type="button" aria-pressed={form.ownWords} onClick={() => set({ ownWords: true })}>My own words</button>
+                </div>
+              </div>
+              {form.ownWords ? (
+                <label className="field"><span>Your words</span>
+                  <textarea className="textarea" rows={8} maxLength={2400} value={form.script} placeholder="Write or paste exactly what the presenter should say." onChange={(e) => set({ script: e.target.value })} />
+                  <span className="hint">{`${form.script.length.toLocaleString(SITE.locale)} / 2,400 characters · said as written, about ${speechSeconds(form.script)} seconds.`}</span>
+                </label>
+              ) : (
+                <label className="field"><span>What is it about?</span>
+                  <textarea className="textarea" rows={3} maxLength={STORY_MAX_CHARS} value={form.prompt} placeholder={t.examples[0]} onChange={(e) => set({ prompt: e.target.value })} />
+                  <span className="row wrap" style={{ gap: 6 }}>{t.examples.map((x) => <button key={x} type="button" className="chip button" onClick={() => set({ prompt: say(x) })}>{x}</button>)}</span>
+                </label>
+              )}
+            </>
+          )}
+          {!avatarVideo && (t.kind === "story" || t.kind === "pov") && (
             <label className="field"><span>{t.kind === "pov" ? "Scenario" : template === "custom" ? "What's the video about?" : "Topic or idea"}</span>
               <textarea className="textarea" rows={storyLike(form.prompt) ? 8 : 3} maxLength={STORY_MAX_CHARS} value={form.prompt} placeholder={t.examples[0]} onChange={(e) => set({ prompt: e.target.value })} />
               {t.kind === "story" && storyLike(form.prompt) ? (
@@ -353,13 +439,14 @@ export function Create() {
               )}
             </>
           )}
-          {t.kind !== "script" && t.kind !== "backdrop" && (
+          {t.kind !== "script" && t.kind !== "backdrop" && !(avatarVideo && form.ownWords) && (
             <label className="field"><span>Length</span>
               <div className="seg" role="group" aria-label="Length">
                 {(ad ? adLengths.filter((n) => !oneShot || n <= oneShot.max) : lengths).map((n) => <button key={n} type="button" aria-pressed={form.seconds === n} onClick={() => set({ seconds: n })}>{n < 60 ? `${n} s` : n === 60 ? "1 min" : "1½ min"}</button>)}
               </div>
               {ad && oneShot ? <span className="hint">{`About ${creditsLabel(adCredits(form.seconds, adModel))}: the video, and its one shot. The draft shows the exact price before anything is charged.`}</span>
                 : ad ? <span className="hint">{`About ${creditsLabel(adCredits(form.seconds, adModel))}: the video, and a filmed shot for every ${CLIP_SECONDS} seconds of it. The draft shows the exact price before anything is charged.`}</span>
+                : avatarVideo ? <span className="hint">{`About ${creditsLabel(cost)}: the video (${videoCredits(form.seconds)}) and the presenter (${presenterCredits(form.seconds, presenterQuality)}). The draft shows the exact price before anything is charged.`}</span>
                 : <span className="hint">{creditsLabel(videoCredits(form.seconds))} to make (1 per {SECONDS_PER_CREDIT} seconds).</span>}
             </label>
           )}
@@ -373,7 +460,7 @@ export function Create() {
           </div>
           <MusicChoice label="Music" mood={form.music} trackId={form.musicTrackId} onChange={({ mood, trackId }) => set({ music: mood, musicTrackId: trackId })}
             moodName={(m) => (m === "auto" ? "Pick one that fits" : m === "none" ? "No music" : m[0].toUpperCase() + m.slice(1))} />
-          {!ad && <div className="field">
+          {!ad && !avatarVideo && <div className="field">
             <span className="row" style={{ gap: 10 }}>
               <Switch checked={form.sounds} onChange={(sounds) => set({ sounds })} label="Sound effects" />
               <span>Sound effects</span>
@@ -411,7 +498,7 @@ export function Create() {
               )}
             </div>
           )}
-          {t.kind !== "backdrop" && !ad && (
+          {t.kind !== "backdrop" && !ad && !avatarVideo && (
             <label className="field"><span>Main character <span className="muted small">(optional)</span></span>
               <input className="input" maxLength={300} value={form.subject} placeholder="A curious orange fox with a blue scarf" onChange={(e) => set({ subject: e.target.value })} />
               <span className="hint">Drawn the same way in every picture.</span>
@@ -423,6 +510,14 @@ export function Create() {
             <p className="muted small">{oneShot
               ? "The whole ad is filmed in one shot from your photos, with its own sound, as long as its voiceover. A voiceover in the voice you chose, subtitles and music go over it. You can change every line and shot in the draft."
               : "Each shot is drawn with your photos, so it shows your product in the shot's setting, then filmed for a few seconds with its own sound. A voiceover in the voice you chose, subtitles and music go over the shots. You can change every line and shot in the draft."}</p>
+          ) : avatarVideo ? (
+            <>
+              <p className="muted small">
+                An avatar video shows the presenter on camera for the whole video, saying your words in the voice you chose, with subtitles. No pictures are made. In the draft you can change every
+                line, add music, or switch to the presenter between pictures.
+              </p>
+              {form.ownWords && form.script.trim().length >= 20 && <p className="muted small">{`About ${creditsLabel(cost)} for these words: the video (${videoCredits(spoken)}) and the presenter (${presenterCredits(spoken, presenterQuality)}). The draft shows the exact price before anything is charged.`}</p>}
+            </>
           ) : t.kind === "backdrop" ? (
             <p className="muted small">Storytime videos play your story over a looping background clip from the library, with bold subtitles. You can swap the clip in the editor.</p>
           ) : (
@@ -435,7 +530,7 @@ export function Create() {
             {writing ? <><span className="spinner" aria-hidden="true" /> Writing your draft…</> : <><Wand2 size={18} aria-hidden="true" /> Write the draft (free)</>}
           </button>
           {ready && peopled && !form.peopleConsent && <p className="hint center">Confirm that you have these people's permission first.</p>}
-          {!ready && <p className="hint center">{ad ? (form.photos.length ? "Say what the product is first." : "Add a photo of the product first.") : t.kind === "script" ? "Paste at least a sentence or two." : "Give it a topic first."}</p>}
+          {!ready && <p className="hint center">{avatarVideo ? (!avatar ? "Choose a presenter first." : form.ownWords ? "Write at least a sentence or two." : "Say what it is about first.") : ad ? (form.photos.length ? "Say what the product is first." : "Add a photo of the product first.") : t.kind === "script" ? "Paste at least a sentence or two." : "Give it a topic first."}</p>}
           <CreditBlockNotice block={block} />
         </div>
       </div>

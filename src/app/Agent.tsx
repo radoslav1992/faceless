@@ -27,7 +27,7 @@ type Live = {
 /** What each tool is doing, in words. */
 const STEPS: Record<string, string> = {
   import_product: "Reading the product's page", list_channels: "Looking at your channels", publish_video: "Scheduling the post", list_posts: "Checking the posts", write_draft: "Writing the draft", edit_draft: "Changing the draft", get_draft: "Reading the draft", search_library: "Searching the library",
-  list_my_files: "Looking at your files", list_voices: "Looking at the voices", show_media: "Showing media", make_video: "Making the video",
+  list_my_files: "Looking at your files", list_voices: "Looking at the voices", list_presenters: "Looking at the presenters", show_media: "Showing media", make_video: "Making the video",
   get_video: "Checking the video", list_videos: "Looking at your videos", list_video_types: "Looking at the video types", get_account: "Checking your credits",
   load_skill: "Loading a skill", list_series: "Looking at your series", set_series_status: "Updating the series", list_long_videos: "Looking at your long videos",
   import_video: "Importing the video", find_clips: "Finding clips", get_long_video: "Reading the long video", make_clip: "Cutting the clip",
@@ -96,7 +96,7 @@ function Media({ items }: { items: MediaItem[] }) {
     </div>
   );
 }
-const KINDS: Record<string, string> = { music: "Music", sfx: "Sound effect", clip: "Clip", image: "Picture", voice: "Voice", file: "Your file" };
+const KINDS: Record<string, string> = { music: "Music", sfx: "Sound effect", clip: "Clip", image: "Picture", voice: "Voice", file: "Your file", presenter: "Presenter" };
 
 function Draft({ card, onMake, disabled }: { card: DraftCard; onMake: () => void; disabled: boolean }) {
   const [open, setOpen] = useState(false);
@@ -109,7 +109,8 @@ function Draft({ card, onMake, disabled }: { card: DraftCard; onMake: () => void
           <h3 translate="no">{card.title || t("Untitled")}</h3>
         </div>
         <div className="row wrap" style={{ gap: 6 }}>
-          <span className="chip">{card.style}</span>
+          {card.presenter ? <span className="chip green">Presenter: <span translate="no">{card.presenter.name}</span></span> : null}
+          {!card.presenter?.full && <span className="chip">{card.style}</span>}
           {card.voice && <span className="chip" translate="no">{card.voice}</span>}
           <span className="chip">{seconds(card.seconds)}</span>
         </div>
@@ -118,7 +119,8 @@ function Draft({ card, onMake, disabled }: { card: DraftCard; onMake: () => void
         {scenes.map((s, i) => (
           <li key={i}>
             <span translate="no">{s.text}</span>
-            <span className="muted small"><span translate="no">{s.picture}</span>{s.clip && <span className="chip" style={{ marginLeft: 6 }}>AI clip</span>}</span>
+            {/* On camera the whole video, a presenter video has no pictures to describe. */}
+            {!card.presenter?.full && <span className="muted small"><span translate="no">{s.picture}</span>{s.clip && <span className="chip" style={{ marginLeft: 6 }}>AI clip</span>}</span>}
           </li>
         ))}
       </ol>

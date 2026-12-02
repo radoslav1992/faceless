@@ -32,8 +32,11 @@ describe("public pages for crawlers", () => {
   it("shows every style on the public pages; a product ad is not a series' or the API's", () => {
     // No style is being tested now: all of them, the product ad too, are on the public pages with their categories.
     expect(templateIds.filter(isTest)).toEqual([]);
-    expect(openTemplateIds).toEqual(templateIds);
-    expect(openCategories).toEqual(categories);
+    // An avatar video is offered where a site has presenters, which the public pages can't know: it is not on them,
+    // nor a series' or the API's.
+    expect(openTemplateIds).toEqual(templateIds.filter((id) => id !== "avatar"));
+    for (const list of [seriesTemplates, apiTemplateIds, tools.map((t) => t.id)]) expect(list).not.toContain("avatar");
+    expect(openCategories).toEqual(categories.filter((c) => c.id !== "presenter"));
     expect(openCategories.map((c) => c.id)).toContain("ads");
     // An ad needs its product's photos, which a series and the API do not take; it has no tool page.
     for (const list of [seriesTemplates, apiTemplateIds, tools.map((t) => t.id)]) expect(list).not.toContain("ad");

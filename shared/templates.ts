@@ -25,6 +25,7 @@ export const categories = [
   { id: "script", name: "Your script" },
   { id: "holidays", name: "Holidays" },
   { id: "ads", name: "Ads" },
+  { id: "presenter", name: "AI presenter" },
 ] as const;
 export type CategoryId = (typeof categories)[number]["id"];
 
@@ -37,6 +38,12 @@ export type Template = {
   tool?: { slug: string; title: string; description: string; icon: string };
   /** Still being tested: only administrators see it and make videos with it (server/story.ts, server/videos.ts). */
   test?: true;
+  /**
+   * Said to the camera by an on-screen presenter (shared/presenter.ts), on screen the whole video. Offered only where
+   * presenters are (Admin → Presenters), which a site decides while it runs: not on the public pages, for a series or
+   * through the API.
+   */
+  presenter?: true;
 };
 
 export const templates = {
@@ -210,6 +217,13 @@ export const templates = {
     examples: ["A steel water bottle that keeps drinks cold for 24 hours", "Handmade lavender soap from a small family workshop", "Wireless earbuds with a 40-hour battery"],
     style: "cinematic", voice: "george", seconds: 15, music: "upbeat",
   },
+  // An avatar video (shared/presenter.ts): an AI presenter says the words to the camera, the whole video.
+  avatar: {
+    name: "Avatar video", category: "presenter", kind: "story", short: "An AI presenter says it to the camera", presenter: true,
+    brief: "A short piece said to the camera by one presenter, in the first person and straight to the viewer: a hook in the first sentence, then the points one by one in plain spoken words, and a closing line. Written to be said aloud by a person on screen: no narrator, no stage directions, nothing that needs a picture to be understood.",
+    examples: ["Three mistakes people make when they buy their first home", "Why our bakery bakes at night, in the baker's own words", "What I wish I knew before my first job interview"],
+    style: "cinematic", voice: "sarah", seconds: 45, music: "none",
+  },
   custom: {
     name: "Your own topic", category: "stories", kind: "story", short: "Describe the videos you want",
     brief: "Videos about the owner's topic, described in the prompt.",
@@ -223,14 +237,16 @@ export const templateOf = (id: string): Template => (templates as Record<string,
 export const isTemplate = (id: string): id is TemplateId => Object.hasOwn(templates, id);
 /** Whether a template is still being tested (administrators only). */
 export const isTest = (id: TemplateId) => !!(templates[id] as Template).test;
-/** The styles everyone can use: what the public pages show and count. */
-export const openTemplateIds = templateIds.filter((id) => !isTest(id));
+/** Whether a template is an avatar video: a presenter on screen the whole video (offered where presenters are). */
+export const isPresenter = (id: string) => isTemplate(id) && !!(templates[id] as Template).presenter;
+/** The styles every site offers everyone: what the public pages show and count (presenters are a site's own to offer). */
+export const openTemplateIds = templateIds.filter((id) => !isTest(id) && !isPresenter(id));
 /** The categories that have a style everyone can use. */
 export const openCategories = categories.filter((c) => openTemplateIds.some((id) => templates[id].category === c.id));
-/** Templates a series can run on (every one but a script, which needs the owner's words each time, and an ad, its product's photos). */
-export const seriesTemplates = templateIds.filter((id) => templates[id].kind !== "script" && templates[id].kind !== "ad");
+/** Templates a series can run on (every one but a script, which needs the owner's words each time, an ad, its product's photos, and an avatar video). */
+export const seriesTemplates = templateIds.filter((id) => templates[id].kind !== "script" && templates[id].kind !== "ad" && !isPresenter(id));
 /** Templates the public API and MCP server make videos from: a product ad needs photos, which they do not take. */
-export const apiTemplateIds = templateIds.filter((id) => templates[id].kind !== "ad");
+export const apiTemplateIds = templateIds.filter((id) => templates[id].kind !== "ad" && !isPresenter(id));
 /** The public tool pages. */
 export const tools = templateIds.filter((id) => !!(templates[id] as Template).tool).map((id) => ({ id, ...(templates[id] as Template).tool! }));
 export const toolBySlug = (slug: string) => tools.find((t) => t.slug === slug);

@@ -4,9 +4,9 @@ import { agentTools, DEFAULT_AGENT_MODEL, resetAgentStream, setAgentWaiting } fr
 import { AGENT_DAILY_FREE, AGENT_OPEN } from "../shared/agent";
 import { seal } from "../server/crypto";
 import { defaultSeriesSettings } from "../shared/series";
-import { narrationCurrent, storySpec } from "../shared/formats";
+import { narrationCurrent, spokenSeconds, storySpec, type StorySpec } from "../shared/formats";
 import { narrationKey, narrationVoice, voicedScript } from "../shared/story";
-import { CLIP_CREDITS } from "../shared/credits";
+import { CLIP_CREDITS, presenterCredits, videoCredits } from "../shared/credits";
 import { call, signedIn, subscribe, testEnv } from "./helpers";
 
 // The assistant (server/agent.ts): a scripted model stands in for Claude. Each answer is what the model would send
@@ -609,6 +609,71 @@ describe("the assistant", () => {
     expect(JSON.parse(results(asked.at(-2))[0].content)).toMatchObject({ ready: false, note: expect.stringContaining("Nobody speaks") });
     expect(results(asked.at(-1))[0]).toMatchObject({ is_error: true, content: expect.stringContaining("hasn't been listened to") });
     expect(third.find((e) => e.event === "action")).toBeUndefined();
+  });
+
+  it("makes an avatar video: shows the presenters, drafts with the one chosen, changes it, and makes it once the cost is confirmed", async () => {
+    const { env, sqlite, script, asked, send, decide, newChat } = await setup({ HEYGEN_API_KEY: "hg" });
+    const pid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const avatar = (n: number, name: string, gender: string, engines: string[], preview: string | null) =>
+      sqlite.prepare("INSERT INTO avatars(id,look_id,name,gender,engines,preview_key,stock,active,sort,created_at,updated_at) VALUES(?,?,?,?,?,?,0,1,?,1,1)").run(pid(n), `look-${n}`, name, gender, JSON.stringify(engines), preview, n);
+    avatar(1, "Anna", "female", ["avatar_iv"], "avatars/a/preview.jpg");
+    avatar(2, "Boris", "male", ["avatar_iv", "avatar_v"], null);
+    const chat = await newChat();
+    const draftOf = (request: any) => JSON.parse(request.messages.find((m: any) => m.role === "user" && m.content[0]?.tool_use_id === "call-3").content[0].content).draft;
+    script.push(
+      use(1, "list_presenters", {}),
+      (r: any) => use(2, "show_media", { items: JSON.parse(results(r)[0].content).presenters.map((p: any) => ({ source: "presenter", id: p.id, note: p.gender })) }),
+      use(3, "write_draft", { type: "avatar", prompt: "An octopus that moves into a jar", seconds: 15, presenter: pid(1) }),
+      (r: any) => use(4, "edit_draft", { draft: draftOf(r), presenter: pid(2), presenter_quality: "high" }),
+      (r: any) => use(5, "edit_draft", { draft: draftOf(r), presenter: "somebody" }),
+      (r: any) => use(6, "edit_draft", { draft: draftOf(r), presenter_layout: "mix" }),
+      (r: any) => use(7, "edit_draft", { draft: draftOf(r), remove_presenter: true }),
+      (r: any) => use(8, "edit_draft", { draft: draftOf(r), presenter_quality: "high" }),
+      (r: any) => use(9, "edit_draft", { draft: draftOf(r), presenter: pid(1), presenter_layout: "full" }),
+      (r: any) => use(10, "make_video", { draft: draftOf(r) }),
+    );
+    const turn = await send(chat, "Make an avatar video about an octopus");
+    expect(asked[0].system).toContain("On-screen presenters (avatar videos)");
+    // The presenters offered, with what one costs; shown as pictures to choose from.
+    expect(JSON.parse(results(asked[1])[0].content)).toMatchObject({
+      presenters: [{ id: pid(1), name: "Anna", gender: "female", qualities: ["regular"], picture: true }, { id: pid(2), name: "Boris", gender: "male", qualities: ["regular", "high"], picture: false }],
+      creditsPer5Seconds: { regular: 1, high: 3 },
+    });
+    const cards = turn.filter((e) => e.event === "card").map((e) => e.card);
+    expect(cards[0]).toMatchObject({ type: "media", items: [
+      { source: "presenter", show: "image", kind: "presenter", name: "Anna", url: `/api/public/avatars/${pid(1)}/preview`, note: "female" }, { source: "presenter", name: "Boris", url: null },
+    ] });
+    // The draft: the presenter on camera the whole video, priced with the video; its card names them.
+    const out = (n: number) => JSON.parse(results(asked[n])[0].content);
+    const stored = () => JSON.parse((sqlite.prepare("SELECT spec FROM agent_drafts").get() as any).spec) as StorySpec;
+    const priced = (quality: "regular" | "high") => videoCredits(spokenSeconds(stored())) + presenterCredits(spokenSeconds(stored()), quality);
+    expect(out(3)).toMatchObject({ type: "avatar", presenter: { id: pid(1), name: "Anna", quality: "regular", layout: "full" }, credits: priced("regular") });
+    expect(cards[1]).toMatchObject({ type: "draft", template: "avatar", templateName: "Avatar video", presenter: { name: "Anna", full: true } });
+    // Another presenter in high quality costs more; a name that is no presenter's is said so.
+    expect(out(4)).toMatchObject({ presenter: { id: pid(2), name: "Boris", quality: "high", layout: "full" }, credits: priced("high") });
+    expect(out(4).credits).toBeGreaterThan(out(3).credits);
+    expect(results(asked[5])[0]).toMatchObject({ is_error: true, content: "No such presenter. Use a presenter's id from list_presenters." });
+    // Between pictures, the presenter's quality stays; taken off, the video is pictures only and costs as one.
+    expect(out(6)).toMatchObject({ presenter: { id: pid(2), quality: "high", layout: "mix" } });
+    expect(out(7).presenter).toBeUndefined();
+    expect(out(7).credits).toBe(videoCredits(spokenSeconds(stored())));
+    expect(results(asked[8])[0]).toMatchObject({ is_error: true, content: "This draft has no presenter. Give a presenter's id from list_presenters." });
+    // Back on camera the whole video: a presenter who has no high quality is not animated in it.
+    expect(out(9)).toMatchObject({ presenter: { id: pid(1), quality: "regular", layout: "full" }, credits: priced("regular") });
+    expect(stored()).toMatchObject({ presenter: { avatarId: pid(1), quality: "regular", layout: "full" }, headline: null });
+    // Making it waits for the owner with the whole price, then makes the video with its presenter.
+    const action = turn.find((e) => e.event === "action").action;
+    expect(action).toMatchObject({ id: "call-10", tool: "make_video", credits: priced("regular"), status: "pending" });
+    script.push(say("It's being made."));
+    await decide(chat, "call-10", "confirm");
+    expect(env.CONTENT.created).toHaveLength(1);
+    expect(JSON.parse((sqlite.prepare("SELECT spec FROM videos").get() as any).spec)).toMatchObject({ presenter: { avatarId: pid(1), layout: "full" } });
+    // A site without presenters says so, and drafts none.
+    delete env.HEYGEN_API_KEY;
+    script.push(use(11, "list_presenters", {}), use(12, "write_draft", { type: "avatar", prompt: "An octopus", presenter: pid(1) }), say("Not offered here."));
+    await send(chat, "Another one");
+    expect(JSON.parse(results(asked.at(-2))[0].content)).toMatchObject({ presenters: [], note: expect.stringContaining("no on-screen presenters") });
+    expect(results(asked.at(-1))[0]).toMatchObject({ is_error: true, content: "On-screen presenters aren't offered on this site right now." });
   });
 
   it("starts a new series with review before posting on", () => {
