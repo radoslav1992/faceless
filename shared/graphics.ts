@@ -62,6 +62,9 @@ export const graphicKinds: Record<Graphic["kind"], string> = { title: "Title car
 /** What a graphic says, in a line (lists of graphics, the assistant). */
 export const graphicText = (g: Graphic) =>
   g.kind === "title" ? [g.text, g.accent].filter(Boolean).join(" ") : g.kind === "step" ? `${g.n} ${g.label}`.trim() : g.kind === "list" ? `${g.heading}: ${g.items.map((i) => i.text).join(", ")}` : [g.text, g.note].filter(Boolean).join(": ");
+/** The icons a clip's graphics show. */
+export const graphicIcons = (graphics: Graphics): string[] =>
+  [...new Set(graphics.items.flatMap((g) => (g.kind === "step" ? [] : g.kind === "list" ? [g.icon, ...g.items.map((i) => i.icon)] : [g.icon])).filter(Boolean))];
 
 // Colours ------------------------------------------------------------------------------------------------------------
 const rgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));

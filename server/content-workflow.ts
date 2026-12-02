@@ -16,6 +16,8 @@ import { avatarVideoStatus, heygenClipRequest, heygenClipStatus, heygenRetry, su
 import { avatarFor, forgetHeyGenVideo } from "./avatars";
 import { releaseRender, renderFailures, renderFile, renderStatus, submitRender } from "./renderer";
 import { planRender, sceneOnScreen, type Media, type Plan, type PlanContext } from "./render-plan";
+import { knownIcons } from "./graphic-icons";
+import { graphicIcons } from "../shared/graphics";
 import { failAsset } from "./media";
 import { claimSpeech, mayHaveSpeech, storedTranscript, transcribe } from "./speech";
 import { momentsAfterSpeech } from "./highlights";
@@ -417,6 +419,9 @@ async function renderAndSave(e: Env, step: WorkflowStep, run: RunInfo, phase: Ph
   const videoId = run.video_id;
   const spec = await step.do("spec-final", () => loadSpec(e, videoId));
   const ctx = await step.do("resolve", () => resolveContext(e, run, spec));
+  // Graphics can show the site's own icons: they are drawn from the library, which must know them here (not in a
+  // step: a step's result is remembered, what this isolate knows is not).
+  if (spec.format === "highlight" && spec.graphics) await knownIcons(e, graphicIcons(spec.graphics));
   const plan = planRender(spec, ctx);
   const output = await renderJob(e, step, run, plan.compose, phase);
   await step.do("save", safe, async () => {

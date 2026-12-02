@@ -16,6 +16,7 @@ import {
 } from "../shared/highlights";
 import { creditsLabel, speechCredits } from "../shared/credits";
 import { planGraphics, GRAPHICS_MIN_WORDS } from "./graphics";
+import { knownIcons } from "./graphic-icons";
 import { graphicsSchema, type Graphics } from "../shared/graphics";
 import type { CaptionWord } from "../shared/captions";
 import type { SoundEvent } from "../shared/speech";
@@ -285,6 +286,8 @@ export async function sourceGraphics(env: Env, userId: string, sourceId: string,
   const heard = storedTranscript(stored, start, end);
   if (!heard) throw new HTTPException(409, { message: "Graphics are planned from what is said: find clips in this video first, so it is listened to." });
   if (heard.words.length < GRAPHICS_MIN_WORDS) throw new HTTPException(400, { message: "Too little is said in this part for graphics." });
+  // The planner chooses among the site's own icons too.
+  await knownIcons(env);
   const graphics = await planGraphics(env, heard.words, start, end);
   if (!graphics) throw new HTTPException(503, { message: "We couldn't plan the graphics right now. Please try again in a minute." });
   await env.DB.prepare("UPDATE media_assets SET meta=json_set(meta,'$.planned',json(?)) WHERE id=?").bind(JSON.stringify({ start, end, at: now(), graphics }), a.id).run();

@@ -1,7 +1,7 @@
 import type { CaptionDocument } from "../../shared/captions";
 import { animState, captionTimeline, type CaptionInterval, type CaptionItem, type CaptionText } from "../../shared/caption-scene";
 import { BASELINE, CAPTION_FAMILIES } from "../../shared/caption-fonts";
-import { iconPath } from "../../shared/icons";
+import { iconMode, iconPath } from "../../shared/icons";
 
 // Draws caption items (shared/caption-scene.ts: spoken captions; shared/overlay.ts: on-screen text) on a canvas with
 // the renderer's fonts (public/fonts, the files libass burns in) and the same keyframes, so the editor's preview moves
@@ -31,9 +31,9 @@ function roundedPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: num
 const iconShapes = new Map<string, Path2D>();
 /** An icon's strokes as a canvas path on its 24-unit grid (the library's path data is SVG path data). */
 function iconShape(id: string) {
-  let shape = iconShapes.get(id);
-  const d = iconPath(id);
-  if (!shape && d) { shape = new Path2D(d); iconShapes.set(id, shape); }
+  const d = iconPath(id), key = `${id}:${d?.length}`;
+  let shape = iconShapes.get(key);
+  if (!shape && d) { shape = new Path2D(d); iconShapes.set(key, shape); }
   return shape;
 }
 let scratch: HTMLCanvasElement | null = null;
@@ -75,8 +75,11 @@ export function drawCaptionItem(ctx: CanvasRenderingContext2D, item: CaptionItem
     const shape = iconShape(item.icon), k = item.size / 24;
     if (shape) {
       ctx.scale(k, k); ctx.translate(-12, -12);
-      ctx.strokeStyle = item.color; ctx.lineWidth = item.width / k; ctx.lineCap = "round"; ctx.lineJoin = "round";
-      ctx.stroke(shape);
+      if (iconMode(item.icon) === "fill") { ctx.fillStyle = item.color; ctx.fill(shape); }
+      else {
+        ctx.strokeStyle = item.color; ctx.lineWidth = item.width / k; ctx.lineCap = "round"; ctx.lineJoin = "round";
+        ctx.stroke(shape);
+      }
     }
   } else if (item.kind === "tail") {
     ctx.fillStyle = item.color; ctx.beginPath();
