@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowUp, Check, CircleAlert, Coins, ExternalLink, Film, Paperclip, Pencil, Plus, Sparkles, Trash2, Wand2, X } from "lucide-react";
+import { ArrowUp, Check, CircleAlert, Coins, ExternalLink, Film, Paperclip, Pencil, PencilLine, Plus, Sparkles, Trash2, Wand2, X } from "lucide-react";
 import { ApiError, api, del, errorText, fileUrl, post, put, seconds, useApi, usePoll, when } from "../lib";
 import { Modal, Spinner, Switch, useToast } from "../ui";
 import { ACCEPT, FileButton, useUploads } from "./pickers";
 import { t } from "../../shared/i18n";
 import { creditsLabel } from "../../shared/credits";
+import { graphicKinds, graphicStyleInfo, type Graphic, type GraphicStyle } from "../../shared/graphics";
 import {
   AGENT_MESSAGE_MAX, SKILL_BODY_MAX, SKILL_DESCRIPTION_MAX, SKILL_NAME_MAX,
   type Card, type ChatItem, type DraftCard, type MediaItem, type PendingAction, type SkillView, type Step, type TurnEvent,
@@ -27,7 +28,7 @@ type Live = {
 /** What each tool is doing, in words. */
 const STEPS: Record<string, string> = {
   import_product: "Reading the product's page", list_channels: "Looking at your channels", publish_video: "Scheduling the post", list_posts: "Checking the posts", write_draft: "Writing the draft", edit_draft: "Changing the draft", get_draft: "Reading the draft", search_library: "Searching the library",
-  list_my_files: "Looking at your files", list_voices: "Looking at the voices", show_media: "Showing media", make_video: "Making the video",
+  list_my_files: "Looking at your files", list_voices: "Looking at the voices", list_presenters: "Looking at the presenters", show_media: "Showing media", make_video: "Making the video",
   get_video: "Checking the video", list_videos: "Looking at your videos", list_video_types: "Looking at the video types", get_account: "Checking your credits",
   load_skill: "Loading a skill", list_series: "Looking at your series", set_series_status: "Updating the series", list_long_videos: "Looking at your long videos",
   import_video: "Importing the video", find_clips: "Finding clips", get_long_video: "Reading the long video", make_clip: "Cutting the clip",
@@ -96,7 +97,7 @@ function Media({ items }: { items: MediaItem[] }) {
     </div>
   );
 }
-const KINDS: Record<string, string> = { music: "Music", sfx: "Sound effect", clip: "Clip", image: "Picture", voice: "Voice", file: "Your file" };
+const KINDS: Record<string, string> = { music: "Music", sfx: "Sound effect", clip: "Clip", image: "Picture", voice: "Voice", file: "Your file", presenter: "Presenter" };
 
 function Draft({ card, onMake, disabled }: { card: DraftCard; onMake: () => void; disabled: boolean }) {
   const [open, setOpen] = useState(false);
@@ -109,7 +110,8 @@ function Draft({ card, onMake, disabled }: { card: DraftCard; onMake: () => void
           <h3 translate="no">{card.title || t("Untitled")}</h3>
         </div>
         <div className="row wrap" style={{ gap: 6 }}>
-          <span className="chip">{card.style}</span>
+          {card.presenter ? <span className="chip green">Presenter: <span translate="no">{card.presenter.name}</span></span> : null}
+          {!card.presenter?.full && <span className="chip">{card.style}</span>}
           {card.voice && <span className="chip" translate="no">{card.voice}</span>}
           <span className="chip">{seconds(card.seconds)}</span>
         </div>
@@ -118,7 +120,8 @@ function Draft({ card, onMake, disabled }: { card: DraftCard; onMake: () => void
         {scenes.map((s, i) => (
           <li key={i}>
             <span translate="no">{s.text}</span>
-            <span className="muted small"><span translate="no">{s.picture}</span>{s.clip && <span className="chip" style={{ marginLeft: 6 }}>AI clip</span>}</span>
+            {/* On camera the whole video, a presenter video has no pictures to describe. */}
+            {!card.presenter?.full && <span className="muted small"><span translate="no">{s.picture}</span>{s.clip && <span className="chip" style={{ marginLeft: 6 }}>AI clip</span>}</span>}
           </li>
         ))}
       </ol>
@@ -180,7 +183,9 @@ function Action({ action, onDecide, disabled }: { action: PendingAction; onDecid
   );
 }
 
-function Steps({ steps }: { steps: (Step | { tool: string; state: string })[] }) {
+function Steps({ steps: all }: { steps: (Step | { tool: string; state: string })[] }) {
+  // A question that was asked is there to read, with its answers: only one that failed is a step worth showing.
+  const steps = all.filter((s) => s.tool !== "suggest_replies" || ("state" in s ? s.state === "failed" : !s.ok));
   if (!steps.length) return null;
   return (
     <ul className="agent-steps">
@@ -202,14 +207,34 @@ function Working({ label, hint }: { label: string; hint?: string }) {
   );
 }
 
-function Cards({ cards, send, busy, last = false }: { cards: Card[]; send: (text: string) => void; busy: boolean; last?: boolean }) {
+/** The explainer graphics planned for a video: the style, and what each graphic shows, in the order they come. */
+function GraphicsPlan({ card }: { card: Extract<Card, { type: "graphics" }> }) {
+  const [open, setOpen] = useState(false);
+  const style = graphicStyleInfo[card.style as GraphicStyle];
+  const items = open ? card.items : card.items.slice(0, 5);
+  return (
+    <div className="agent-card agent-plan">
+      <div className="small muted">Planned graphics</div>
+      <h3>{style ? <>{style.name} <span className="muted small" style={{ fontWeight: 400 }}>{style.note}</span></> : "Graphics"}</h3>
+      <ul className="agent-plan-items list-plain">
+        {items.map((g, i) => <li key={i}><span className="chip">{graphicKinds[g.kind as Graphic["kind"]] ?? "Graphic"}</span> <span translate="no">{g.text}</span></li>)}
+      </ul>
+      {card.items.length > 5 && <button type="button" className="link small" onClick={() => setOpen(!open)}>{open ? "Show fewer" : `Show all ${card.items.length}`}</button>}
+    </div>
+  );
+}
+
+function Cards({ cards, send, busy, last = false, onOther }: { cards: Card[]; send: (text: string) => void; busy: boolean; last?: boolean; /** The owner wants to answer in their own words. */ onOther?: () => void }) {
   return (
     <>
       {cards.map((c, i) => (c.type === "media" ? <Media key={i} items={c.items} />
         : c.type === "draft" ? <Draft key={i} card={c} disabled={busy} onMake={() => send(t("Make this video"))} />
+        : c.type === "graphics" ? <GraphicsPlan key={i} card={c} />
         : c.type === "replies" ? (last && (
-          <div key={i} className="agent-replies">
+          <div key={i} className="agent-replies" role="group" aria-label={t("Answers")}>
             {c.options.map((o) => <button key={o} type="button" className="chip button" translate="no" disabled={busy} onClick={() => send(o)}>{o}</button>)}
+            {/* The buttons are the likely answers, never the only ones. */}
+            {onOther && <button type="button" className="chip button other" disabled={busy} onClick={onOther}><PencilLine size={14} aria-hidden="true" /> Something else…</button>}
           </div>
         ))
         : <VideoCard key={i} id={c.id} title={c.title} />))}
@@ -235,6 +260,10 @@ export function Agent() {
   const [text, setText] = useState("");
   const [skills, setSkills] = useState(false);
   const end = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLTextAreaElement>(null);
+  /** Answering a question in one's own words: the box to write in, in view and ready. */
+  const [own, setOwn] = useState(false);
+  const answerOwn = () => { setOwn(true); box.current?.scrollIntoView({ block: "center", behavior: "smooth" }); box.current?.focus({ preventScroll: true }); };
   /** The chat this screen has just started itself: its address changes, and the turn that is running stays in view. */
   const started = useRef<string | null>(null);
   // Working: a turn of this screen's, or one the server says is still running (the page was opened in the middle of it).
@@ -331,6 +360,9 @@ export function Agent() {
 
   const list = chats.data?.chats ?? [];
   const items = chat?.items ?? [];
+  // The last message asks a question with answers to tap: the box says that an own answer goes there.
+  const lastItem = items.at(-1);
+  const asksNow = !busy && lastItem?.kind === "assistant" && lastItem.cards.some((c) => c.type === "replies");
   return (
     <div className="page agent">
       <div className="page-head">
@@ -375,7 +407,7 @@ export function Agent() {
               <Steps steps={item.steps} />
               {/* What was confirmed, then what it made; what still waits comes last, by the box to write in. */}
               {item.actions.filter((a) => a.status !== "pending").map((a) => <Action key={a.id} action={a} disabled onDecide={() => {}} />)}
-              <Cards cards={item.cards} send={send} busy={busy} last={item === items.at(-1)} />
+              <Cards cards={item.cards} send={send} busy={busy} last={item === items.at(-1)} onOther={answerOwn} />
               {item.actions.filter((a) => a.status === "pending").map((a) => <Action key={a.id} action={a} disabled={busy} onDecide={(d) => decide(a, d)} />)}
             </div>
           )))}
@@ -412,8 +444,9 @@ export function Agent() {
       <form className="agent-composer" onSubmit={(e) => { e.preventDefault(); void send(text); }}>
         <FileButton accept={ACCEPT.video} className="btn icon" label={<span className="sr-only">Attach a video</span>} icon={<Paperclip size={18} aria-hidden="true" />} disabled={uploads.items.length >= 3} onFiles={(files) => uploads.add(files.slice(0, 3 - uploads.items.length))} />
         <textarea
-          className="input" rows={2} maxLength={AGENT_MESSAGE_MAX} value={text} placeholder={t(busy ? "The assistant is working. You can write your next message meanwhile" : chat?.waiting ? "Confirm above, or say what to change" : "Describe the video you want, or ask for media")}
-          onChange={(e) => setText(e.target.value)} aria-label="Message"
+          ref={box} className="input" rows={2} maxLength={AGENT_MESSAGE_MAX} value={text}
+          placeholder={t(busy ? "The assistant is working. You can write your next message meanwhile" : chat?.waiting ? "Confirm above, or say what to change" : own || asksNow ? "Tap an answer above, or write your own here" : "Describe the video you want, or ask for media")}
+          onChange={(e) => setText(e.target.value)} aria-label="Message" onBlur={() => setOwn(false)}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(text); } }}
         />
         <button type="submit" className="btn primary icon" disabled={busy || uploading || (!text.trim() && !attached.length)} aria-label="Send">{busy ? <span className="spinner" aria-hidden="true" /> : <ArrowUp size={18} aria-hidden="true" />}</button>

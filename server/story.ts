@@ -22,7 +22,9 @@ import { PEOPLE_PHOTOS_OPEN, PEOPLE_RULE, peopleSchema, takesPeople } from "../s
 import { type FilmVoices, castMember, episodeTitle, filmPlaces, filmShots, lipSyncSpec, NARRATOR, SHOT_MAX_WORDS, shotsSpec } from "../shared/drama";
 import { isAdmin } from "./auth";
 import { languageCodes, languageName, type LanguageCode } from "../shared/series";
-import { templateIds, templateOf, type TemplateId, type VideoKind } from "../shared/templates";
+import { templateIds, templateOf, type Template, type TemplateId, type VideoKind } from "../shared/templates";
+import { presenterLayouts, presenterQualities } from "../shared/presenter";
+import { draftPresenter } from "./avatars";
 import { captionStyles, type CaptionWord } from "../shared/captions";
 import { headlineFor } from "../shared/headline";
 import { SOUND_VOLUME } from "../shared/sounds";
@@ -574,6 +576,11 @@ const draftSchema = z.object({
   product: productSchema.optional(),
   /** Photos of the people the video is for (shared/people.ts), with the owner's word that they may use them. */
   people: peopleSchema.optional(),
+  /**
+   * An on-screen presenter (shared/presenter.ts): one of the avatars offered. An avatar video has one, on screen the
+   * whole video; any other narrated video can have one too, between its pictures unless `layout` says otherwise.
+   */
+  presenter: z.object({ avatarId: z.uuid(), quality: z.enum(presenterQualities).optional(), layout: z.enum(presenterLayouts).optional() }).optional(),
 });
 export type DraftRequest = z.input<typeof draftSchema>;
 /**
@@ -584,7 +591,11 @@ export async function draftVideo(env: Env, userId: string, input: DraftRequest, 
   const d = draftSchema.parse(input);
   // Anyone can make a cinematic video; only an administrator (`admin`) chooses its clips' model, to compare them.
   const film = d.film && (admin ? d.film : { quality: d.film.quality });
-  const t = templateOf(d.template);
+  const t: Template = templateOf(d.template);
+  // A presenter speaks the AI voice instead of the pictures: checked before anything is written.
+  if (t.presenter && !d.presenter) throw new HTTPException(400, { message: "Choose a presenter first." });
+  if (d.presenter && (t.kind === "ad" || t.kind === "backdrop" || film)) throw new HTTPException(400, { message: "A presenter can't be used in a product ad, over a background clip or in a cinematic video." });
+  const presenter = d.presenter ? await draftPresenter(env, d.presenter, t.presenter ? "full" : "mix") : null;
   // A product ad is written about the product the owner describes and has photos of.
   if (t.kind === "ad") {
     if (!d.product) throw new HTTPException(400, { message: "Add a photo of the product first." });
@@ -608,7 +619,8 @@ export async function draftVideo(env: Env, userId: string, input: DraftRequest, 
   const backdropId = t.kind === "backdrop" ? await backdropFor(env, null) : null;
   let concept: StoryConcept | null;
   // The owner's own words: a script (text to video), or a storytime story they wrote under its title question.
-  const own = t.kind === "script" ? d.script || d.prompt : t.kind === "backdrop" && d.script ? [d.title, d.script].filter(Boolean).join(" ") : "";
+  // An avatar video's words can be the owner's too: the presenter says them as they are.
+  const own = t.kind === "script" ? d.script || d.prompt : t.kind === "backdrop" && d.script ? [d.title, d.script].filter(Boolean).join(" ") : t.presenter ? d.script : "";
   if (own) {
     const texts = scriptScenes(own);
     if (!texts) throw new HTTPException(400, { message: "Write or paste your script first." });
@@ -633,7 +645,8 @@ export async function draftVideo(env: Env, userId: string, input: DraftRequest, 
   if (!concept) throw new HTTPException(503, { message: "We couldn't write this video right now. Please try again in a minute." });
   const music = d.musicTrackId || !concept.music ? catalog[0] : catalog.find((m) => m.ref === concept!.music);
   // An ad's sound is its shots' own, under the voice and the music: no sound effects from the library.
-  const sounds = d.sounds && t.kind !== "ad" ? await chooseSounds(env, { userId, scenes: concept.scenes, create: true }) : null;
+  // Nor does a presenter who is on screen the whole video: there are no scene changes to hear.
+  const sounds = d.sounds && t.kind !== "ad" && presenter?.layout !== "full" ? await chooseSounds(env, { userId, scenes: concept.scenes, create: true }) : null;
   const spec = conceptToSpec(concept, {
     // An ad is written as a story and becomes an ad with its product's photos (below).
     kind: t.kind === "ad" ? "story" : t.kind, voiceId, style, language: d.language, captions: d.captions, subject: t.kind === "ad" ? "" : d.subject, animate: d.animate,
@@ -646,6 +659,12 @@ export async function draftVideo(env: Env, userId: string, input: DraftRequest, 
     const ad = storySpec.safeParse(adSpec(spec, d.product!));
     if (!ad.success) throw new HTTPException(502, { message: "The video we wrote didn't come out right. Please try again." });
     return ad.data;
+  }
+  if (presenter) {
+    // On screen the whole video, a title card would sit on the presenter's face: none unless the owner adds one.
+    const presented = storySpec.safeParse({ ...spec, presenter, ...(presenter.layout === "full" && { headline: null }) });
+    if (!presented.success) throw new HTTPException(502, { message: "The video we wrote didn't come out right. Please try again." });
+    return presented.data;
   }
   const made = film ? filmSpec(spec, film) : spec;
   if (!d.people) return made;

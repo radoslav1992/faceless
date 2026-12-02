@@ -7,7 +7,7 @@ import { rate } from "./security";
 import { extOf, serveObject } from "./storage";
 import { ProviderError } from "./providers/http";
 import { deleteAvatarVideo, fetchHeyGenImage, getLook, heygenEnabled, listStockLooks, type LookSummary } from "./providers/heygen";
-import { PRESENTER_ENGINES, presenterQualities, type Avatar, type PresenterQuality } from "../shared/presenter";
+import { PRESENTER_ENGINES, presenterQualities, type Avatar, type Presenter, type PresenterLayout, type PresenterQuality } from "../shared/presenter";
 
 // On-screen presenters' avatars (table `avatars`, migrations/0008_avatars.sql), ported from rech-bg's avatar library
 // (server/avatars.ts there): administrators add HeyGen's stock avatars (Admin → Presenters, after confirming HeyGen's
@@ -41,13 +41,32 @@ export async function avatarFor(env: Env, id: string) {
   return r ? { ...avatarView(r), lookId: r.look_id, active: !!r.active } : null;
 }
 
+/** The avatars offered now: none while the presenter service isn't set up, and only those it can animate. */
+export async function offeredAvatars(env: Env): Promise<Avatar[]> {
+  if (!heygenEnabled(env)) return [];
+  const rows = (await env.DB.prepare("SELECT * FROM avatars WHERE active=1 ORDER BY sort, name").all<AvatarRow>()).results;
+  return rows.map(avatarView).filter((a) => a.qualities.length);
+}
+/**
+ * The presenter a new draft asks for, checked: an avatar that is offered, in a quality it is offered in (its best
+ * one when none is asked for).
+ */
+export async function draftPresenter(env: Env, wanted: { avatarId: string; quality?: PresenterQuality; layout?: PresenterLayout }, layout: PresenterLayout): Promise<Presenter> {
+  const offered = await offeredAvatars(env);
+  if (!offered.length) throw new HTTPException(400, { message: "On-screen presenters aren't offered on this site right now." });
+  const avatar = offered.find((a) => a.id === wanted.avatarId);
+  if (!avatar) throw new HTTPException(400, { message: "Choose one of the presenters offered." });
+  const quality = wanted.quality ?? (avatar.qualities.includes("regular") ? "regular" : avatar.qualities[0]);
+  if (!avatar.qualities.includes(quality)) throw new HTTPException(400, { message: "This presenter isn't offered in that quality. Choose the other one." });
+  return { avatarId: avatar.id, quality, layout: wanted.layout ?? layout };
+}
+
 /** Unauthenticated: the avatars offered (Create, the editor) and their previews. */
 export const publicAvatars = new Hono<App>();
 publicAvatars.get("/api/public/avatars", async (c) => {
   c.header("Cache-Control", "public, max-age=60");
-  const rows = (await c.env.DB.prepare("SELECT * FROM avatars WHERE active=1 ORDER BY sort, name").all<AvatarRow>()).results;
   // Offered only when the presenter service is set up, and only avatars it can animate in some quality.
-  return c.json({ avatars: heygenEnabled(c.env) ? rows.map(avatarView).filter((a) => a.qualities.length) : [] });
+  return c.json({ avatars: await offeredAvatars(c.env) });
 });
 publicAvatars.get("/api/public/avatars/:id/preview", async (c) => {
   const r = await c.env.DB.prepare("SELECT preview_key FROM avatars WHERE id=?").bind(c.req.param("id")).first<{ preview_key: string | null }>();

@@ -11,6 +11,7 @@ import {
 import { narrationKey, storyScript, FPS } from "../shared/story";
 import { PRESENTER_CREDITS, pictureCredits, presenterCredits, videoCredits, voiceCredits } from "../shared/credits";
 import { ALIGNMENT_URL } from "../server/providers/elevenlabs";
+import { apiTemplateIds, isPresenter, openCategories, openTemplateIds, seriesTemplates, templates } from "../shared/templates";
 
 // On-screen presenters (shared/presenter.ts, server/avatars.ts): avatars administrators add from HeyGen, the price by
 // the voice's length and quality, the scenes they speak, the run that has HeyGen animate the avatar to the ElevenLabs
@@ -439,5 +440,82 @@ describe("presenters in the content run", () => {
     await deleteHeyGenCopies(env);
     expect(deleted).toEqual(["DELETE https://api.heygen.com/v3/videos/vid_7"]);
     expect(sqlite.prepare("SELECT prefix FROM cleanup_tasks").all()).toEqual([]);
+  });
+});
+
+describe("an avatar video", () => {
+  const written = JSON.stringify({
+    title: "Three mistakes first-time buyers make", topic: "buying a home", caption: "Before you sign.", hashtags: ["home"], headline: "Three mistakes", subject: "", look: "", places: [], music: "",
+    scenes: said.map(([text], n) => ({ text, picture: `A picture for sentence ${n + 1}`, keys: [], tone: "", place: "" })),
+  });
+  async function setup(overrides: Record<string, unknown> = {}) {
+    const { env, sqlite } = testEnv({ MEDIA_ENABLED: "true", ELEVENLABS_API_KEY: "el", HEYGEN_API_KEY: "hg", ...overrides });
+    const user = signedIn(sqlite);
+    subscribe(sqlite, user.id, "starter");
+    await call(worker, env, "GET", "/api/auth/me", undefined, user.cookie);
+    const avatar = (n: number, name: string, engines: string[], active = 1) =>
+      sqlite.prepare("INSERT INTO avatars(id,look_id,name,gender,engines,preview_key,stock,active,sort,created_at,updated_at) VALUES(?,?,?,'female',?,NULL,0,?,?,1,1)").run(id(n), `look-${n}`, name, JSON.stringify(engines), active, n);
+    avatar(1, "Anna", ["avatar_iv"]);
+    avatar(2, "Mira", ["avatar_iv", "avatar_v"]);
+    avatar(3, "Gone", ["avatar_iv"], 0);
+    env.AI.run = async () => ({ status: "completed", output_text: written });
+    const draft = (body: Record<string, unknown>) => call(worker, env, "POST", "/api/story/draft", body, user.cookie);
+    return { env, sqlite, user, draft };
+  }
+
+  it("is a video type of its own, where presenters are offered: not on the public pages, for a series or through the API", () => {
+    expect(isPresenter("avatar")).toBe(true);
+    expect(templates.avatar).toMatchObject({ kind: "story", category: "presenter", presenter: true });
+    expect([isPresenter("facts"), isPresenter("ad"), isPresenter("no-such-type")]).toEqual([false, false, false]);
+    for (const list of [openTemplateIds, seriesTemplates, apiTemplateIds]) expect(list).not.toContain("avatar");
+    expect(openCategories.map((c) => c.id)).not.toContain("presenter");
+  });
+
+  it("is drafted with a presenter on camera the whole video: no pictures to pay for, no title card, no sound effects", async () => {
+    const { draft } = await setup();
+    expect((await draft({ template: "avatar", prompt: "Mistakes first-time buyers make", seconds: 15 })).data.error).toBe("Choose a presenter first.");
+    const made = await draft({ template: "avatar", prompt: "Mistakes first-time buyers make", seconds: 15, presenter: { avatarId: id(2), quality: "high" } });
+    expect(made.status).toBe(200);
+    const spec = made.data.spec as StorySpec;
+    expect(spec).toMatchObject({ kind: "story", presenter: { avatarId: id(2), quality: "high", layout: "full" }, headline: null, backdrop: null });
+    expect(spec.sounds?.enabled ?? false).toBe(false);
+    expect(spec.scenes.every((_, i) => showsPresenter(spec, i))).toBe(true);
+    expect(pendingMedia(spec)).toEqual([]);
+    // The video and the presenter for the voice's length; nothing for pictures.
+    const seconds = spokenSeconds(spec);
+    expect(specCredits(spec, true)).toBe(videoCredits(seconds) + presenterCredits(seconds, "high"));
+    // No quality asked for: the presenter's regular one.
+    expect((await draft({ template: "avatar", prompt: "Buying a home", presenter: { avatarId: id(1) } })).data.spec.presenter).toEqual({ avatarId: id(1), quality: "regular", layout: "full" });
+  });
+
+  it("says the owner's own words as written", async () => {
+    const { env, draft } = await setup();
+    const asked: any[] = [];
+    // The script is the owner's: the model only describes pictures for it (shown if the presenter later shares the video with them).
+    env.AI.run = async (_model: string, request: any) => { asked.push(request); return { status: "completed", output_text: JSON.stringify({ subject: "", look: "", title: "Octopus hearts", places: [], scenes: [{ id: "s1", picture: "An octopus drawn with three small hearts", keys: [], tone: "", place: "" }] }) }; };
+    const script = said.map(([text]) => text).join(" ");
+    const made = await draft({ template: "avatar", script, presenter: { avatarId: id(1) } });
+    expect(made.status).toBe(200);
+    expect(made.data.spec.scenes.map((s: any) => s.text).join(" ")).toBe(script);
+    expect(made.data.spec).toMatchObject({ title: "Octopus hearts", presenter: { avatarId: id(1), layout: "full" }, headline: null });
+    expect(asked).toHaveLength(1);
+  });
+
+  it("takes only a presenter that is offered, in a quality it has, and never with an ad, a background clip or a film", async () => {
+    const { env, draft } = await setup();
+    const brief = { template: "avatar", prompt: "Buying a home" };
+    expect((await draft({ ...brief, presenter: { avatarId: id(3) } })).data.error).toBe("Choose one of the presenters offered.");
+    expect((await draft({ ...brief, presenter: { avatarId: id(99) } })).data.error).toBe("Choose one of the presenters offered.");
+    expect((await draft({ ...brief, presenter: { avatarId: id(1), quality: "high" } })).data.error).toBe("This presenter isn't offered in that quality. Choose the other one.");
+    expect((await draft({ template: "storytime", presenter: { avatarId: id(1) } })).data.error).toMatch(/can't be used in a product ad, over a background clip or in a cinematic video/);
+    expect((await draft({ template: "facts", prompt: "Octopuses", film: { quality: "regular" }, presenter: { avatarId: id(1) } })).status).toBe(400);
+    // Any other narrated video can have one: on camera for the hook and every other scene, pictures between, unless asked otherwise.
+    const mixed = (await draft({ template: "facts", prompt: "Octopuses", presenter: { avatarId: id(1) } })).data.spec as StorySpec;
+    expect(mixed.presenter).toEqual({ avatarId: id(1), quality: "regular", layout: "mix" });
+    expect(mixed.headline).not.toBeNull();
+    expect((await draft({ template: "facts", prompt: "Octopuses", presenter: { avatarId: id(1), layout: "full" } })).data.spec).toMatchObject({ presenter: { layout: "full" }, headline: null });
+    // Without the presenter service nobody is offered.
+    delete env.HEYGEN_API_KEY;
+    expect((await draft({ ...brief, presenter: { avatarId: id(1) } })).data.error).toBe("On-screen presenters aren't offered on this site right now.");
   });
 });

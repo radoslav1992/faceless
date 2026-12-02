@@ -15,8 +15,8 @@ export const SKILL_NAME_MAX = 60, SKILL_DESCRIPTION_MAX = 200, SKILL_BODY_MAX = 
 
 /** Something to see or play in the chat. */
 export type MediaItem = {
-  /** Where it is from: the site's library, the owner's files, or the voices. */
-  source: "library" | "file" | "voice";
+  /** Where it is from: the site's library, the owner's files, the voices, or the on-screen presenters. */
+  source: "library" | "file" | "voice" | "presenter";
   id: string;
   /** How it is shown: a picture, a video player or an audio player. */
   show: "image" | "video" | "audio";
@@ -32,6 +32,8 @@ export type MediaItem = {
 /** A draft as the chat shows it. */
 export type DraftCard = {
   type: "draft"; id: string; title: string; template: string; templateName: string; style: string; voice: string; seconds: number; credits: number;
+  /** Its on-screen presenter (shared/presenter.ts); `full`: on camera the whole video, so no pictures are made. */
+  presenter?: { name: string; full: boolean };
   /** `clip`: the scene's picture is brought to life as an AI clip. */
   scenes: { text: string; picture: string; clip?: boolean }[];
 };
@@ -39,6 +41,8 @@ export type Card =
   | { type: "media"; items: MediaItem[] }
   | DraftCard
   | { type: "video"; id: string; title: string }
+  /** The explainer graphics planned for one of the owner's videos (shared/graphics.ts): the style, and what each graphic shows. */
+  | { type: "graphics"; style: string; items: { kind: string; text: string }[] }
   /** Answers the owner can tap instead of typing (a length, a voice, a style). */
   | { type: "replies"; options: string[] };
 
