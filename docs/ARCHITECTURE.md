@@ -914,7 +914,7 @@ to the model, so a free account has 15 a day and a paid one 200.
   (`busy_until`); 40 turns an hour per person, and 200 a day on a paid plan, 15 on the free one.
 - **Tools**: those of the API and MCP server under the same names (`callTool` in `server/api.ts`: video types,
   videos, series, long videos, clips, the account), and the assistant's own: `list_voices`, `search_library`,
-  `list_my_files`, `list_presenters`, `show_media`, `suggest_replies` (answers to tap under a question; it ends the turn), `write_draft`,
+  `list_my_files`, `list_presenters`, `show_media`, `suggest_replies` (a question with answers to tap; it ends the turn), `write_draft`,
   `get_draft`, `edit_draft`, `make_video`, `animate_video`, `prepare_video`, `plan_graphics`, `list_channels`,
   `publish_video`, `list_posts`, `load_skill`. Its instructions have it ask for a video's length before the
   first draft (a second costs credits), once, with answers to tap. A draft is the
@@ -924,7 +924,14 @@ to the model, so a free account has 15 a day and a paid one 200.
   says so); `show_media` shows them as pictures; `write_draft` takes `presenter` (an avatar's id), `presenter_quality`
   and `presenter_layout`, and type `avatar` for a video with the presenter on camera the whole time; `edit_draft`
   adds, changes or removes a draft's presenter. The draft's price includes the presenter, and its card names them.
-- **What it shows**: a tool's result can carry cards (`Card`): media to look at or play (a picture, a clip, music, a
+- **Questions**: `suggest_replies` takes the `question` itself (required) and its options. The question is put into
+  the message as its words (unless the model wrote the same words already), so the owner always reads what is asked
+  and why, even when the model wrote nothing else; buttons without a question are refused and the model asks again.
+  The chat shows the options as buttons with **Something else…** after them, which takes the owner to the box to
+  write their own answer. The instructions have it say what it found after tools that looked or planned, ask one
+  thing at a time, and never join two questions' answers in one option.
+- **What it shows**: a tool's result can carry cards (`Card`): the graphics planned for a video (`plan_graphics`: the
+  style and what each graphic shows), media to look at or play (a picture, a clip, music, a
   sound, a voice: only what the owner is offered, checked on the server), a draft with its scenes and cost, a video
   that updates itself while it is made.
 - **Spending** (`SPENDS`: `make_video`, `make_clip`, `animate_video`, `find_clips` with credits): the call is priced before it runs and

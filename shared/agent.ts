@@ -41,6 +41,8 @@ export type Card =
   | { type: "media"; items: MediaItem[] }
   | DraftCard
   | { type: "video"; id: string; title: string }
+  /** The explainer graphics planned for one of the owner's videos (shared/graphics.ts): the style, and what each graphic shows. */
+  | { type: "graphics"; style: string; items: { kind: string; text: string }[] }
   /** Answers the owner can tap instead of typing (a length, a voice, a style). */
   | { type: "replies"; options: string[] };
 

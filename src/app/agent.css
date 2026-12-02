@@ -48,6 +48,12 @@
 .agent-replies .chip { padding: 8px 14px; font-size: 14px; color: var(--text); border-color: var(--brand-line); white-space: normal; text-align: left; }
 .agent-replies .chip:hover:not(:disabled) { background: var(--brand-soft); }
 .agent-replies .chip:disabled { opacity: 0.5; cursor: default; }
+.agent-replies .chip.other { display: inline-flex; align-items: center; gap: 6px; border-style: dashed; border-color: var(--line-2); color: var(--muted); }
+.agent-replies .chip.other:hover:not(:disabled) { color: var(--text); }
+/* The graphics planned for a video: what each one shows, in order. */
+.agent-plan-items { margin: 10px 0 4px; display: grid; gap: 8px; }
+.agent-plan-items li { display: flex; gap: 8px; align-items: baseline; }
+.agent-plan-items .chip { flex: none; }
 /* At work: three dots that rise in turn, and a caret after the words being written. */
 .agent-working { display: inline-flex; align-items: center; gap: 10px; font-size: 14px; color: var(--muted); padding: 8px 14px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); align-self: flex-start; }
 .agent-dots { display: inline-flex; gap: 4px; align-items: center; height: 14px; }

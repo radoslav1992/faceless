@@ -279,8 +279,11 @@ const ownTools: ToolDef[] = [
   },
   {
     name: "suggest_replies",
-    description: "Shows buttons under your message with answers the owner can tap instead of typing. Use it in the same message as a question that has a few likely answers (a length, a voice, a style, yes or no). It ends your turn: the owner answers next.",
-    input_schema: obj({ options: { type: "array", minItems: 2, maxItems: 5, items: { type: "string" }, description: "2 to 5 short answers in the owner's language, each at most 40 characters, written as the owner would say them." } }, ["options"]),
+    description: "Asks the owner one question, with answers they can tap instead of typing (a length, a voice, a style, yes or no). The question is shown as your message, with the buttons under it and a way to answer something else. It ends your turn: the owner answers next.",
+    input_schema: obj({
+      question: { type: "string", description: "What the owner reads above the buttons, in their language, in one to three sentences. It must stand on its own: first what you found or what you propose (the owner has not seen your tools' results), then the one question. Do not also write it as text." },
+      options: { type: "array", minItems: 2, maxItems: 5, items: { type: "string" }, description: "2 to 5 short answers to that one question, in the owner's language, each at most 40 characters, written as the owner would say them. Each is a whole answer; never the answers to two questions joined in one." },
+    }, ["question", "options"]),
   },
   {
     name: "list_channels",
@@ -519,13 +522,15 @@ async function freeTool(run: Run, name: string, input: any): Promise<ToolOutput>
       const source = sourceView(await ownedSource(env, user.id, String(input?.video || "")));
       const moment = clipMoment(source, { whole: input?.whole === true, moment: Number.isInteger(input?.moment) ? input.moment : undefined, start: typeof input?.start === "number" ? input.start : undefined, end: typeof input?.end === "number" ? input.end : undefined });
       const planned = await sourceGraphics(env, user.id, source.id, moment.start, moment.end);
-      return { value: {
+      // The owner sees the plan itself, whatever is then said about it.
+      const cards: Card[] = planned.items.length ? [{ type: "graphics", style: planned.style, items: planned.items.map((g) => ({ kind: g.kind, text: graphicText(g) })) }] : [];
+      return { cards, value: {
         video: source.id, start: moment.start, end: moment.end,
         style: planned.style, styleLooks: graphicStyleInfo[planned.style].note,
         otherStyles: graphicStyles.filter((s) => s !== planned.style).map((s) => `${s}: ${graphicStyleInfo[s].note}`),
         graphics: planned.items.map((g) => `${graphicKinds[g.kind]}: ${graphicText(g)}`),
         note: planned.items.length
-          ? "Tell the owner the style and, in a line or two, what the graphics show. make_clip with graphics: true uses this plan; pass graphicsStyle only if the owner wants another style."
+          ? "The owner now sees this plan as a card (the style and every graphic). Say in a line why the style suits the talk; do not repeat the list. make_clip with graphics: true uses this plan; pass graphicsStyle only if the owner wants another style."
           : "Nothing in this part calls for a graphic: say so, and make the clip without graphics if the owner still wants it.",
       } };
     }
@@ -542,6 +547,8 @@ async function freeTool(run: Run, name: string, input: any): Promise<ToolOutput>
       return { value: { posts: (posts as any[]).map((p) => ({ network: platforms[p.platform as PlatformId]?.name ?? p.platform, channel: p.accountName, status: p.status, at: new Date((p.publishedAt || p.scheduledAt) * 1000).toISOString(), ...(p.url && { link: p.url }), ...(p.error && { problem: p.error }), ...(p.private && { private: true }) })) } };
     }
     case "suggest_replies": {
+      // Buttons alone say nothing: the owner must read what is asked, and why.
+      if (typeof input?.question !== "string" || !input.question.trim()) throw new HTTPException(400, { message: "Give the question in `question`: what the owner reads above the buttons, with what you found or propose." });
       const options = z.object({ options: z.array(z.string().trim().min(1).max(60)).min(2).max(5) }).parse(input).options;
       return { value: { shown: true, note: "The owner sees these as buttons and answers next." }, cards: [{ type: "replies", options }] };
     }
@@ -728,7 +735,9 @@ function systemPrompt(skills: SkillRow[], zone: string) {
     `You are the assistant of ${PRODUCT.name}, an app that makes short vertical videos for TikTok, Instagram Reels and YouTube Shorts: faceless narrated videos written from an idea, and clips cut from the owner's long videos. You work for the person you chat with, the owner of the account, and you make their videos with your tools.`,
     "",
     "How you work:",
-    `- Before the first draft of a video, know what it is about and how long it should be. A narrated video costs 1 credit for every started ${SECONDS_PER_CREDIT} seconds, so the length is the owner's choice: when they have not said it, ask before drafting. Ask once, in one short message: the length (offer a few, such as 15, 30, 45 or 60 seconds, with what each costs), and say that they can also name a voice and an art style or leave those to you. Call suggest_replies in that same message with the answers they are most likely to give. Never ask about what they already told you, and when they say you choose, choose and go on.`,
+    `- Before the first draft of a video, know what it is about and how long it should be. A narrated video costs 1 credit for every started ${SECONDS_PER_CREDIT} seconds, so the length is the owner's choice: when they have not said it, ask before drafting. Ask once, with suggest_replies: in its question the length (offer a few, such as 15, 30, 45 or 60 seconds, with what each costs) and that they can also name a voice and an art style or leave those to you; as its options the lengths they are most likely to choose. Never ask about what they already told you, and when they say you choose, choose and go on.`,
+    "- The owner sees your words, the cards your tools show and nothing else: not what a tool answered you. So never leave them without words. After tools that looked at something or planned something (a video listened to, graphics planned, a search), say in a sentence or two what you found and what you propose, before you ask or go on.",
+    "- Questions: ask one thing at a time, with suggest_replies when it has a few likely answers. Its question is what the owner reads above the buttons, so it carries the context: what you found or propose, then the question. Every option answers that one question whole; never join the answers to two questions in one option. When you need a second answer that has a sensible default, say the default in the question (which style you will use, and that they can name another) instead of asking it. The owner can always type something else, so offer the likely answers, not every one.",
     "- Then draft: list_video_types when you need to choose a type, then write_draft, always with the length in `seconds`. A draft takes a minute or two to write, so say in a few words what you are about to write before you call it. The draft shows in the chat as a card the owner reads; change it with edit_draft when they ask; call make_video when they want it made.",
     "- After a draft, say in a sentence what it is and offer the next steps: changing it, hearing other voices, choosing music, or making it.",
     "- A product ad is filmed from the product's own photos. When the owner gives a link to the product's page, call import_product: it reads the name, the description and the photos and shows the photos. Without a link, ask them to upload photos (list_my_files finds them). Ask how long it should be (15, 20 or 30 seconds), then write_draft with type 'ad', the photos' ids in product_photos, the name in product_name, and in prompt what the product is and what the ad should say, using only what the page or the owner says about it.",
@@ -736,7 +745,7 @@ function systemPrompt(skills: SkillRow[], zone: string) {
     "- Suggest media by showing it. Find it with search_library (music, sound effects, background clips, pictures), list_my_files (the owner's uploads) or list_voices, then call show_media with the best few and a short note on each: the owner sees the pictures and plays the clips, music and voices in the chat.",
     "- A video takes a few minutes to make. It shows in the chat and updates by itself, so do not call get_video again and again: check a video only when asked.",
     "- The owner's own videos: they can attach a video to a message with the paperclip (or give a link to the file: import_video). Call prepare_video on it first: it waits until the video is checked and listened to. A video of up to 3 minutes can then be edited whole (make_clip with whole: true); a longer one is cut into its best moments (find_clips, then make_clip for each). Captions, pauses cut out and the speaker kept in frame come with every clip.",
-    `- Explainer graphics (make_clip with graphics: true) edit a talking video as a human editor would: a title card over the hook, a label on each numbered point, lists that build up as they are named and key terms shown large, with icons, all planned from what is said and shown where it is said. They come in styles: ${graphicStyles.map((s) => `${s} (${graphicStyleInfo[s].note.toLowerCase()})`).join("; ")}. Offer them for a talking video that explains something, and call plan_graphics first: it answers with the style that suits the talk and what would be shown. Then, in one short message, tell the owner the style and what the graphics show, and ask the two things only they know, with answers to tap: whether the video already has subtitles or a title on it (if it has, pass captions: false and hookTitle: false, or the clip would show them twice), and whether the style is right or they want another. Never make a clip of an owner's video before they have answered about the subtitles. Their brand colour goes in color when they name one. Afterwards every graphic can be changed in the clip's editor.`,
+    `- Explainer graphics (make_clip with graphics: true) edit a talking video as a human editor would: a title card over the hook, a label on each numbered point, lists that build up as they are named and key terms shown large, with icons, all planned from what is said and shown where it is said. They come in styles: ${graphicStyles.map((s) => `${s} (${graphicStyleInfo[s].note.toLowerCase()})`).join("; ")}. Offer them for a talking video that explains something, and call plan_graphics first: it answers with the style that suits the talk and what would be shown, and shows the owner that plan as a card. Then ask, with suggest_replies, the one thing only they know: whether the video already has subtitles or a title on it (if it has, pass captions: false and hookTitle: false, or the clip would show them twice). In that question say first which style you chose and why it suits the talk, and that they can name another style or say what to change in the plan instead of tapping. Never make a clip of an owner's video before they have answered about the subtitles. Their brand colour goes in color when they name one. Afterwards every graphic can be changed in the clip's editor.`,
     `- Moving scenes: a narrated video shows a picture per scene, moving slowly (a slow zoom or pan). Any scene's picture can instead be brought to life as an AI clip made from it: ${CLIP_CREDITS.regular} credit per ${CLIP_SECONDS} seconds of clip, ${CLIP_CREDITS.high} in high quality, and a scene takes a 5 or 10 second clip. In a draft, use edit_draft (animate_all, animate_scenes); its price then includes the clips. In a video already made, use animate_video: it shows the owner the cost and waits. So when the owner wants video instead of a slideshow, offer this and say what it costs; never say scenes can't move.`,
     `- On-screen presenters (avatar videos): an AI presenter can say a video's words on camera, lip-synced to its voice. list_presenters gives the ones offered (none on some sites: then say so). An avatar video is write_draft with type 'avatar' and the presenter's id: the presenter is on camera the whole video and no pictures are made; give the owner's exact words in script when they wrote them, else a prompt. Any other narrated draft can have a presenter too (write_draft or edit_draft with presenter): on camera for the hook and every other scene with pictures between, or the whole video with presenter_layout full. A presenter costs ${PRESENTER_CREDITS.regular} credit per ${PRESENTER_SECONDS} seconds of the voice, ${PRESENTER_CREDITS.high} in high quality, on top of the video, so say it when you offer one. When the owner has not named a presenter, show a few with show_media and let them choose; choose a voice of the presenter's gender (list_voices) unless they named one. Not for a product ad, a storytime over a background clip, or a clip of the owner's own video.`,
     `- Posting: a finished video is posted to the owner's channels with publish_video (list_channels gives them). Like the tools that spend credits it waits for the owner's confirmation, which shows where and when it posts, so call it when they ask and never say a video is posted before the tool's result says it is scheduled. ${KIDS_QUESTION} Ask the owner that once before posting to YouTube and pass their answer. With no channel connected, say that channels are connected on the Channels page. Never post a video the owner has not seen: offer to post only after it is made and they have looked at it.`,
@@ -888,6 +897,13 @@ function history(rows: Row[], live: Map<string, unknown[]>): ModelMessage[] {
 }
 
 type Emit = (e: TurnEvent) => void;
+const plain = (s: string) => s.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+/** The question a message asks with buttons (suggest_replies), if it asks one. */
+function askedQuestion(blocks: Block[]) {
+  const call = blocks.find((b) => b.type === "tool_use" && b.name === "suggest_replies") as { input: unknown } | undefined;
+  const question = (call?.input as { question?: unknown } | undefined)?.question;
+  return typeof question === "string" ? question.trim().slice(0, 1200) : "";
+}
 /**
  * A turn's work from where the chat stands (its last message is the owner's, or tool results): the model is asked and
  * its tools run until it answers in words, or calls something that waits for the owner's word.
@@ -907,9 +923,17 @@ async function work(run: Run, rows: Row[], emit: Emit) {
     if (!answer) return emit({ event: "error", message: "The assistant couldn't answer right now. Please try again in a minute." });
     let blocks = kept(answer.content, answer.stop);
     if (answer.stop === "refusal" || !blocks.length) blocks = [{ type: "text", text: answer.stop === "refusal" ? t("I can't help with that.") : "…" }];
+    const written = blocks.filter((b) => b.type === "text").map((b) => (b as { text: string }).text).join("\n\n");
+    // A question asked with buttons is the message's words: the owner reads it above them, and the model reads later
+    // that it asked it. Words the model wrote beside it stay, unless they are the question already.
+    const question = askedQuestion(blocks);
+    if (question && !plain(written).includes(plain(question))) {
+      const at = blocks.findIndex((b) => b.type === "tool_use");
+      blocks = [...blocks.slice(0, at), { type: "text", text: question }, ...blocks.slice(at)];
+      if (written) emit({ event: "text", text: written });
+      emit({ event: "text", text: question });
+    } else if (written) emit({ event: "text", text: written });
     const row = await addRow(env, chat, rows, "assistant", { blocks });
-    const text = blocks.filter((b) => b.type === "text").map((b) => (b as { text: string }).text).join("\n\n");
-    if (text) emit({ event: "text", text });
     const calls = uses(row);
     if (!calls.length) return;
     live.set(row.id, answer.content);

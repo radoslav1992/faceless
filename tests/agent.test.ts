@@ -286,7 +286,8 @@ describe("the assistant", () => {
     const { env, user, script, asked, admin, send, newChat } = await setup();
     admin();
     const chat = await newChat();
-    script.push({ content: [{ type: "text", text: "How long should it be?" }, { type: "tool_use", id: "call-1", name: "suggest_replies", input: { options: ["15 seconds", "30 seconds", "You choose"] } }], stop_reason: "tool_use" });
+    // The question is the tool's own: the model writes no other words, and the owner still reads what is asked.
+    script.push(use(1, "suggest_replies", { question: "How long should it be?", options: ["15 seconds", "30 seconds", "You choose"] }));
     const first = await send(chat, "A Christmas tale");
     // The instructions say what to ask and what a second costs; the question ends the turn, the model is not asked again.
     expect(asked).toHaveLength(1);
@@ -300,6 +301,24 @@ describe("the assistant", () => {
     script.push(say("Thirty seconds it is."));
     await send(chat, "30 seconds");
     expect(asked[1].messages.slice(-2).map((m: any) => [m.role, m.content.map((b: any) => b.type)])).toEqual([["user", ["tool_result"]], ["user", ["text"]]]);
+    // The model reads later that it asked the question, in words before the buttons.
+    expect(asked[1].messages.at(-3)).toMatchObject({ role: "assistant", content: [{ type: "text", text: "How long should it be?" }, { type: "tool_use", name: "suggest_replies" }] });
+    expect(asked[0].tools.find((t: any) => t.name === "suggest_replies").input_schema.required).toEqual(["question", "options"]);
+    expect(asked[0].system).toContain("never leave them without words");
+    // Words the model wrote beside the question stay, and the question is not said twice when they are the same.
+    script.push({ content: [{ type: "text", text: "I listened to it." }, { type: "tool_use", id: "call-7", name: "suggest_replies", input: { question: "Does it already have subtitles?", options: ["Yes", "No"] } }], stop_reason: "tool_use" });
+    const both = await send(chat, "And the video?");
+    expect(both.filter((e) => e.event === "text").map((e) => e.text)).toEqual(["I listened to it.", "Does it already have subtitles?"]);
+    expect(done(both).items.at(-1).text).toBe("I listened to it.\n\nDoes it already have subtitles?");
+    script.push({ content: [{ type: "text", text: "Does it already have subtitles?" }, { type: "tool_use", id: "call-8", name: "suggest_replies", input: { question: "Does it already have subtitles?", options: ["Yes", "No"] } }], stop_reason: "tool_use" });
+    const once = await send(chat, "Sorry?");
+    expect(once.filter((e) => e.event === "text").map((e) => e.text)).toEqual(["Does it already have subtitles?"]);
+    // Buttons without a question are not shown: the model is told, and asks properly.
+    script.push(use(9, "suggest_replies", { options: ["Yes", "No"] }), use(10, "suggest_replies", { question: "Shall I add subtitles?", options: ["Yes", "No"] }));
+    const fixed = await send(chat, "Go on");
+    expect(results(asked.at(-1))[0]).toMatchObject({ is_error: true, content: expect.stringContaining("Give the question") });
+    expect(fixed.filter((e) => e.event === "card").map((e) => e.card)).toEqual([{ type: "replies", options: ["Yes", "No"] }]);
+    expect(done(fixed).items.at(-1)).toMatchObject({ text: "Shall I add subtitles?", cards: [{ type: "replies" }] });
     // The answer is sent as a stream of events that nothing in between holds back.
     const raw = await call(worker, env, "POST", `/api/agent/chats/${chat}/messages`, { text: "Thanks" }, user.cookie);
     expect(raw.headers.get("Content-Type")).toBe("text/event-stream; charset=utf-8");
@@ -571,8 +590,17 @@ describe("the assistant", () => {
       status: "completed",
       output_text: JSON.stringify({ style: "classic", title: { text: "Things the bank", accent: "never tells you", icon: "landmark" }, steps: [{ n: 1, label: "Step", from: 8, to: 23 }], lists: [], terms: [{ text: "APR", note: "the real price", icon: "percent", full: true, from: 26, to: 31 }] }),
     });
-    script.push(use(3, "prepare_video", { video }), use(4, "plan_graphics", { video, whole: true }), say("I'd use the Classic style. Does the video already have subtitles?"));
+    // As the model often does it: tools, then a question with buttons and no words of its own.
+    const question = "I planned graphics in the Classic style, which suits a talk about banks. Does the video already have subtitles or a title on it?";
+    script.push(use(3, "prepare_video", { video }), use(4, "plan_graphics", { video, whole: true }), use(5, "suggest_replies", { question, options: ["No subtitles yet", "It already has subtitles"] }));
     const planned = await send(chat, "Is it ready?");
+    // The owner sees the plan itself as a card, then the question in words, then the answers to tap.
+    expect(planned.filter((e) => e.event === "card").map((e) => e.card)).toEqual([
+      { type: "graphics", style: "classic", items: [{ kind: "title", text: "Things the bank never tells you" }, { kind: "step", text: "1 Step" }, { kind: "term", text: "APR: the real price" }] },
+      { type: "replies", options: ["No subtitles yet", "It already has subtitles"] },
+    ]);
+    expect(planned.filter((e) => e.event === "text").map((e) => e.text)).toEqual([question]);
+    expect(done(planned).items.slice(-2).map((i: any) => [i.text, i.cards.map((c: any) => c.type)])).toEqual([["", ["graphics"]], [question, ["replies"]]]);
     expect(JSON.parse(results(asked.at(-2))[0].content)).toMatchObject({ video, ready: true, language: "bul", wholeAsOneClip: true });
     const told2 = JSON.parse(results(asked.at(-1))[0].content);
     expect(told2).toMatchObject({ video, start: 0, end: 16.5, style: "classic", graphics: ["Title card: Things the bank never tells you", "Step label: 1 Step", "Key term: APR: the real price"] });
