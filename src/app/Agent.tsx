@@ -31,7 +31,7 @@ const STEPS: Record<string, string> = {
   get_video: "Checking the video", list_videos: "Looking at your videos", list_video_types: "Looking at the video types", get_account: "Checking your credits",
   load_skill: "Loading a skill", list_series: "Looking at your series", set_series_status: "Updating the series", list_long_videos: "Looking at your long videos",
   import_video: "Importing the video", find_clips: "Finding clips", get_long_video: "Reading the long video", make_clip: "Cutting the clip",
-  animate_video: "Bringing the scenes to life", suggest_replies: "Offering answers", prepare_video: "Checking and listening to the video",
+  animate_video: "Bringing the scenes to life", suggest_replies: "Offering answers", prepare_video: "Checking and listening to the video", plan_graphics: "Planning the graphics",
 };
 const stepLabel = (tool: string) => STEPS[tool] ?? "Working";
 /** The steps that take a while, said while they run. */

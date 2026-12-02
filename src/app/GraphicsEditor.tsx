@@ -5,14 +5,29 @@ import { Switch, useToast } from "../ui";
 import { EditorSection } from "./CaptionPickers";
 import { IconPicker } from "./IconPicker";
 import type { HighlightSpec } from "../../shared/formats";
-import { DEFAULT_GRAPHICS_COLOR, graphicKinds, type Graphic, type Graphics } from "../../shared/graphics";
+import { graphicKinds, graphicPositions, graphicsSchema, graphicStyleInfo, graphicStyles, type Graphic, type GraphicPosition, type Graphics, type GraphicStyle } from "../../shared/graphics";
 
 /** "0:07" */
 const clock = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
 
 /** Asks for graphics planned from what is said in seconds `start` to `end` of the owner's video (free). */
-export const planGraphics = (assetId: string, start: number, end: number) =>
-  post<{ graphics: Graphics }>(`/highlights/sources/${assetId}/graphics`, { start, end }).then((r) => r.graphics);
+export const planGraphics = (assetId: string, start: number, end: number, again = false) =>
+  post<{ graphics: Graphics }>(`/highlights/sources/${assetId}/graphics`, { start, end, again }).then((r) => r.graphics);
+const positionNames: Record<GraphicPosition, string> = { low: "Lower third", top: "Top" };
+
+/** The four styles to choose from, each with what it is; `suggested` marks the one planned for the talk. */
+export function GraphicStylePicker({ value, onChange, suggested }: { value: GraphicStyle; onChange: (style: GraphicStyle) => void; suggested?: GraphicStyle | null }) {
+  return (
+    <div className="choice-grid graphic-styles" role="group" aria-label="Style of the graphics">
+      {graphicStyles.map((s) => (
+        <button key={s} type="button" className="choice" aria-pressed={value === s} onClick={() => onChange(s)}>
+          <strong>{graphicStyleInfo[s].name}{suggested === s && <span className="chip green" style={{ marginLeft: 6 }}>Suggested</span>}</strong>
+          <small>{graphicStyleInfo[s].note}</small>
+        </button>
+      ))}
+    </div>
+  );
+}
 
 /**
  * A clip's explainer graphics (shared/graphics.ts): planned from what is said, then the owner's to change — the
@@ -23,15 +38,18 @@ export function GraphicsSection({ spec, onChange }: { spec: HighlightSpec; onCha
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const graphics = spec.graphics;
-  const setItems = (items: Graphic[]) => onChange({ ...spec, graphics: { color: graphics?.color ?? DEFAULT_GRAPHICS_COLOR, items } });
+  // The style the plan suggested for this talk (known after planning here).
+  const [suggested, setSuggested] = useState<GraphicStyle | null>(null);
+  const setItems = (items: Graphic[]) => onChange({ ...spec, graphics: { ...(graphics ?? graphicsSchema.parse({})), items } });
   const patch = (i: number, change: Partial<Graphic>) => setItems(graphics!.items.map((g, n) => (n === i ? { ...g, ...change } as Graphic : g)));
   const plan = async () => {
     if (busy) return;
     setBusy(true);
     try {
-      const planned = await planGraphics(spec.source.assetId, spec.source.start, spec.source.end);
-      // The title card is the hook on screen: the plain hook title gives way to it.
-      onChange({ ...spec, graphics: { ...planned, color: graphics?.color ?? planned.color }, ...(planned.items.some((g) => g.kind === "title") && { headline: null }) });
+      const planned = await planGraphics(spec.source.assetId, spec.source.start, spec.source.end, !!graphics);
+      setSuggested(planned.style);
+      // The owner's colour and place stay; the title card is the hook on screen, so the plain hook title gives way.
+      onChange({ ...spec, graphics: { ...planned, color: graphics?.color ?? planned.color, position: graphics?.position ?? planned.position }, ...(planned.items.some((g) => g.kind === "title") && { headline: null }) });
       if (!planned.items.length) toast("Nothing in this part called for a graphic.", "info");
     } catch (e) {
       toast(errorText(e), "bad");
@@ -52,6 +70,13 @@ export function GraphicsSection({ spec, onChange }: { spec: HighlightSpec; onCha
             <button type="button" className="btn sm" disabled={busy} onClick={() => void plan()}>
               {busy ? <span className="spinner" aria-hidden="true" /> : <Sparkles size={14} aria-hidden="true" />} Plan again
             </button>
+          </div>
+          <GraphicStylePicker value={graphics.style} suggested={suggested} onChange={(style) => onChange({ ...spec, graphics: { ...graphics, style } })} />
+          <div className="row between small" style={{ gap: 12 }}>
+            <span>Beside the speaker <span className="muted">(the lower third stays clear of the face)</span></span>
+            <div className="seg small-seg" role="group" aria-label="Where the graphics beside the speaker sit">
+              {graphicPositions.map((p) => <button key={p} type="button" aria-pressed={graphics.position === p} onClick={() => onChange({ ...spec, graphics: { ...graphics, position: p } })}>{positionNames[p]}</button>)}
+            </div>
           </div>
           {!graphics.items.length && <p className="muted small">No graphics in this clip. Plan them again after changing the moment.</p>}
           {graphics.items.map((g, i) => (

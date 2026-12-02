@@ -565,22 +565,37 @@ describe("the assistant", () => {
     // Its speech is found. Now it is ready, and short enough to edit whole.
     sqlite.prepare("UPDATE media_assets SET meta=? WHERE id=?").run(JSON.stringify({ hasAudio: true, speech: { status: "found", at: 1, language: "bul" }, transcript: { language: "bul", words } }), video);
     env.CONTENT.created.splice(0);
-    script.push(use(3, "prepare_video", { video }), use(4, "make_clip", { source: video, whole: true, graphics: true, color: "#12a37f" }, "Here is what it costs."));
-    const second = await send(chat, "Is it ready? Go ahead");
-    expect(JSON.parse(results(asked.at(-1))[0].content)).toMatchObject({ video, ready: true, language: "bul", wholeAsOneClip: true });
-    // Cutting it costs a credit: shown, nothing made.
-    expect(second.find((e) => e.event === "action").action).toMatchObject({ id: "call-4", tool: "make_clip", credits: 1, status: "pending" });
-    expect((sqlite.prepare("SELECT COUNT(*) AS n FROM videos").get() as any).n).toBe(0);
-    // Confirmed: the graphics are planned from what is said, and the whole video is made into one clip with them.
+    // The graphics are planned first (free): the style that suits the talk and what would be shown, for the owner to agree to.
     const model = env.AI.run;
     env.AI.run = async (name: string, request: any) => (name === DEFAULT_AGENT_MODEL ? model(name, request) : {
       status: "completed",
-      output_text: JSON.stringify({ title: { text: "Things the bank", accent: "never tells you" }, steps: [{ n: 1, label: "Step", from: 8, to: 23 }], lists: [], terms: [{ text: "APR", note: "the real price", full: true, from: 26, to: 31 }] }),
+      output_text: JSON.stringify({ style: "classic", title: { text: "Things the bank", accent: "never tells you", icon: "landmark" }, steps: [{ n: 1, label: "Step", from: 8, to: 23 }], lists: [], terms: [{ text: "APR", note: "the real price", icon: "percent", full: true, from: 26, to: 31 }] }),
     });
+    script.push(use(3, "prepare_video", { video }), use(4, "plan_graphics", { video, whole: true }), say("I'd use the Classic style. Does the video already have subtitles?"));
+    const planned = await send(chat, "Is it ready?");
+    expect(JSON.parse(results(asked.at(-2))[0].content)).toMatchObject({ video, ready: true, language: "bul", wholeAsOneClip: true });
+    const told2 = JSON.parse(results(asked.at(-1))[0].content);
+    expect(told2).toMatchObject({ video, start: 0, end: 16.5, style: "classic", graphics: ["Title card: Things the bank never tells you", "Step label: 1 Step", "Key term: APR: the real price"] });
+    expect(told2.otherStyles.map((s: string) => s.split(":")[0])).toEqual(["modern", "bold", "minimal"]);
+    expect(planned.find((e) => e.event === "action")).toBeUndefined();
+    expect(asked.at(-1).system).toContain("whether the video already has subtitles");
+    // The owner says it already has subtitles and wants the Bold style: the clip is asked for without captions or a title.
+    script.push(use(6, "make_clip", { source: video, whole: true, graphics: true, color: "#12a37f", captions: false, hookTitle: false, graphicsStyle: "bold" }, "Here is what it costs."));
+    const second = await send(chat, "It already has subtitles. Use the bold style.");
+    // Cutting it costs a credit: shown, nothing made.
+    expect(second.find((e) => e.event === "action").action).toMatchObject({ id: "call-6", tool: "make_clip", credits: 1, status: "pending" });
+    expect((sqlite.prepare("SELECT COUNT(*) AS n FROM videos").get() as any).n).toBe(0);
+    // Confirmed: the whole video is made into one clip with the graphics that were planned (the model is not asked again),
+    // in the style the owner chose, with no captions over the ones the video has.
+    let again = 0;
+    const withPlan = env.AI.run;
+    env.AI.run = async (name: string, request: any) => { if (name !== DEFAULT_AGENT_MODEL) again++; return withPlan(name, request); };
     script.push(say("Your video is being edited."));
-    const confirmed = await decide(chat, "call-4", "confirm");
+    const confirmed = await decide(chat, "call-6", "confirm");
+    expect(again).toBe(0);
     const made = sqlite.prepare("SELECT id,spec FROM videos").get() as any, spec = JSON.parse(made.spec);
-    expect(spec).toMatchObject({ format: "highlight", source: { assetId: video, start: 0, end: 16.5 }, headline: null, graphics: { color: "#12a37f" } });
+    expect(spec).toMatchObject({ format: "highlight", source: { assetId: video, start: 0, end: 16.5 }, headline: null, captions: { enabled: false }, graphics: { color: "#12a37f", style: "bold", position: "low" } });
+    expect(spec.graphics.items[0]).toMatchObject({ kind: "title", icon: "landmark" });
     expect(spec.graphics.items.map((g: any) => g.kind)).toEqual(["title", "step", "term"]);
     expect(env.CONTENT.created).toHaveLength(1);
     expect(done(confirmed).items.at(-2)).toMatchObject({ cards: [{ type: "video", id: made.id }], steps: [{ tool: "make_clip", ok: true }] });
@@ -588,7 +603,7 @@ describe("the assistant", () => {
     const silent = crypto.randomUUID();
     sqlite.prepare("INSERT INTO media_assets(id,user_id,kind,name,object_key,mime,bytes,duration,width,height,status,meta,created_at,updated_at) VALUES (?,?,'upload','B-roll.mp4',?,'video/mp4',5000,20,1080,1920,'ready',?,1,1)")
       .run(silent, user.id, `media/${user.id}/${silent}.mp4`, JSON.stringify({ hasAudio: false }));
-    script.push(use(6, "prepare_video", { video: silent }), use(7, "make_clip", { source: silent, whole: true, graphics: true }), say("Nobody speaks in it."));
+    script.push(use(8, "prepare_video", { video: silent }), use(9, "make_clip", { source: silent, whole: true, graphics: true }), say("Nobody speaks in it."));
     const third = await send(chat, "", user.cookie, undefined, [silent]);
     expect(done(third).items.find((i: any) => i.files?.[0]?.id === silent)).toMatchObject({ kind: "user", text: "" });
     expect(JSON.parse(results(asked.at(-2))[0].content)).toMatchObject({ ready: false, note: expect.stringContaining("Nobody speaks") });

@@ -4,7 +4,9 @@ import { z } from "zod";
 import type { App, DbUser, Env } from "./types";
 import { now, uid } from "./types";
 import { json, ownedVideo } from "./db";
-import { listenTo } from "./highlights";
+import { listenTo, ownedSource, sourceGraphics, sourceView } from "./highlights";
+import { clipMoment } from "./api";
+import { graphicKinds, graphicStyleInfo, graphicStyles, graphicText } from "../shared/graphics";
 import { HIGHLIGHT_MAX_SECONDS } from "../shared/highlights";
 import { isAdmin } from "./auth";
 import { hit } from "./security";
@@ -243,6 +245,16 @@ const ownTools: ToolDef[] = [
     input_schema: obj({ video: { type: "string", description: "The video's id (from the attachment, or list_long_videos)." } }, ["video"]),
   },
   {
+    name: "plan_graphics",
+    description: "Reads what is said in one of the owner's own videos and plans its explainer graphics: answers with the style that suits the talk and what each graphic would show. Free; nothing is made. Call it before make_clip with graphics, then tell the owner the style and what it will show, and let them choose another style. The clip made right after uses this plan.",
+    input_schema: obj({
+      video: { type: "string", description: "The video's id (prepare_video must have said it is ready)." },
+      whole: { type: "boolean", description: "The whole video (up to 3 minutes)." },
+      moment: { type: "integer", minimum: 0, description: "Or a moment's index from find_clips." },
+      start: { type: "number" }, end: { type: "number", description: "Or seconds start to end." },
+    }, ["video"]),
+  },
+  {
     name: "animate_video",
     description: "Brings a video that is already made to life: its scenes' still AI pictures become AI clips made from those pictures, and the video is made again with the same words and voice. It spends credits, so the app shows the owner the cost and waits for them to confirm: call it when they want the scenes to move, without asking in words first.",
     input_schema: obj({
@@ -452,6 +464,20 @@ async function freeTool(run: Run, name: string, input: any): Promise<ToolOutput>
     }
     case "show_media": return showMedia(run, input);
     case "prepare_video": return prepareVideo(run, input);
+    case "plan_graphics": {
+      const source = sourceView(await ownedSource(env, user.id, String(input?.video || "")));
+      const moment = clipMoment(source, { whole: input?.whole === true, moment: Number.isInteger(input?.moment) ? input.moment : undefined, start: typeof input?.start === "number" ? input.start : undefined, end: typeof input?.end === "number" ? input.end : undefined });
+      const planned = await sourceGraphics(env, user.id, source.id, moment.start, moment.end);
+      return { value: {
+        video: source.id, start: moment.start, end: moment.end,
+        style: planned.style, styleLooks: graphicStyleInfo[planned.style].note,
+        otherStyles: graphicStyles.filter((s) => s !== planned.style).map((s) => `${s}: ${graphicStyleInfo[s].note}`),
+        graphics: planned.items.map((g) => `${graphicKinds[g.kind]}: ${graphicText(g)}`),
+        note: planned.items.length
+          ? "Tell the owner the style and, in a line or two, what the graphics show. make_clip with graphics: true uses this plan; pass graphicsStyle only if the owner wants another style."
+          : "Nothing in this part calls for a graphic: say so, and make the clip without graphics if the owner still wants it.",
+      } };
+    }
     case "list_channels": {
       const t = now();
       const rows = (await env.DB.prepare("SELECT id,platform,name,handle,status,expires_at FROM social_accounts WHERE user_id=? ORDER BY created_at").bind(user.id).all<{ id: string; platform: PlatformId; name: string; handle: string | null; status: string; expires_at: number | null }>()).results;
@@ -658,7 +684,8 @@ function systemPrompt(skills: SkillRow[], zone: string) {
     "- Tools that spend credits (make_video, make_clip, find_clips with credits) do not run at once: the app shows the owner what will be made and what it costs, and runs the tool when they confirm. So call the tool as soon as the owner wants the thing made, without asking for a yes in words first, and never say something is being made before the tool's result says so. If the owner declines, ask what to change.",
     "- Suggest media by showing it. Find it with search_library (music, sound effects, background clips, pictures), list_my_files (the owner's uploads) or list_voices, then call show_media with the best few and a short note on each: the owner sees the pictures and plays the clips, music and voices in the chat.",
     "- A video takes a few minutes to make. It shows in the chat and updates by itself, so do not call get_video again and again: check a video only when asked.",
-    "- The owner's own videos: they can attach a video to a message with the paperclip (or give a link to the file: import_video). Call prepare_video on it first: it waits until the video is checked and listened to. A video of up to 3 minutes can then be edited whole (make_clip with whole: true); a longer one is cut into its best moments (find_clips, then make_clip for each). With graphics: true a clip is edited as a human editor would edit a talking video: a title card over the hook, a label on each numbered point, lists that build up as they are named and key terms shown large, all planned from what is said and shown where it is said, in the owner's brand colour (color) when they name one. Offer graphics for a talking video that explains something; say that the owner can change every graphic in the clip's editor afterwards. Captions, pauses cut out and the speaker kept in frame come with every clip.",
+    "- The owner's own videos: they can attach a video to a message with the paperclip (or give a link to the file: import_video). Call prepare_video on it first: it waits until the video is checked and listened to. A video of up to 3 minutes can then be edited whole (make_clip with whole: true); a longer one is cut into its best moments (find_clips, then make_clip for each). Captions, pauses cut out and the speaker kept in frame come with every clip.",
+    `- Explainer graphics (make_clip with graphics: true) edit a talking video as a human editor would: a title card over the hook, a label on each numbered point, lists that build up as they are named and key terms shown large, with icons, all planned from what is said and shown where it is said. They come in styles: ${graphicStyles.map((s) => `${s} (${graphicStyleInfo[s].note.toLowerCase()})`).join("; ")}. Offer them for a talking video that explains something, and call plan_graphics first: it answers with the style that suits the talk and what would be shown. Then, in one short message, tell the owner the style and what the graphics show, and ask the two things only they know, with answers to tap: whether the video already has subtitles or a title on it (if it has, pass captions: false and hookTitle: false, or the clip would show them twice), and whether the style is right or they want another. Never make a clip of an owner's video before they have answered about the subtitles. Their brand colour goes in color when they name one. Afterwards every graphic can be changed in the clip's editor.`,
     `- Moving scenes: a narrated video shows a picture per scene, moving slowly (a slow zoom or pan). Any scene's picture can instead be brought to life as an AI clip made from it: ${CLIP_CREDITS.regular} credit per ${CLIP_SECONDS} seconds of clip, ${CLIP_CREDITS.high} in high quality, and a scene takes a 5 or 10 second clip. In a draft, use edit_draft (animate_all, animate_scenes); its price then includes the clips. In a video already made, use animate_video: it shows the owner the cost and waits. So when the owner wants video instead of a slideshow, offer this and say what it costs; never say scenes can't move.`,
     `- Posting: a finished video is posted to the owner's channels with publish_video (list_channels gives them). Like the tools that spend credits it waits for the owner's confirmation, which shows where and when it posts, so call it when they ask and never say a video is posted before the tool's result says it is scheduled. ${KIDS_QUESTION} Ask the owner that once before posting to YouTube and pass their answer. With no channel connected, say that channels are connected on the Channels page. Never post a video the owner has not seen: offer to post only after it is made and they have looked at it.`,
     "- get_account says how many credits are left. When something can't be afforded, say what it costs and what is left.",

@@ -903,8 +903,8 @@ to the model, so a free account has 15 a day and a paid one 200.
 - **Tools**: those of the API and MCP server under the same names (`callTool` in `server/api.ts`: video types,
   videos, series, long videos, clips, the account), and the assistant's own: `list_voices`, `search_library`,
   `list_my_files`, `show_media`, `suggest_replies` (answers to tap under a question; it ends the turn), `write_draft`,
-  `get_draft`, `edit_draft`, `make_video`, `animate_video`, `prepare_video`, `list_channels`, `publish_video`,
-  `list_posts`, `load_skill`. Its instructions have it ask for a video's length before the
+  `get_draft`, `edit_draft`, `make_video`, `animate_video`, `prepare_video`, `plan_graphics`, `list_channels`,
+  `publish_video`, `list_posts`, `load_skill`. Its instructions have it ask for a video's length before the
   first draft (a second costs credits), once, with answers to tap. A draft is the
   writer's (`draftVideo`, with Create's limits), kept in `agent_drafts`; it opens in the editor
   (`/app/create?template=…&agentDraft=…`) and is made once, however often that is asked (`video_id`).
@@ -953,6 +953,18 @@ large. One brand colour for all of them.
 - **Drawn** with the captions' own items (`graphicScenes` → boxes, text and keyframes of `shared/caption-scene.ts`):
   the browser preview and the render show the same thing, under the captions. A full-screen graphic washes the
   footage in a dark shade of the colour. No new renderer operation.
+- **Styles** (`graphicStyles`, `themeOf` in `shared/graphics.ts`): the same layout drawn four ways. **Modern**:
+  rounded cards in the owner's colour, capitals. **Classic**: serif italics, thin gold rules and Roman numerals on
+  dark brown (history, culture). **Bold**: black panels, the punch words dark on a yellow block (news, sport).
+  **Minimal**: plain white type on the footage, no panels. The planner suggests the one that suits the talk's subject
+  (`style` of its answer); the owner sees it marked "Suggested" and can choose another. A clip saved before styles is
+  Modern.
+- **Where they sit** (`position`): the graphics beside the speaker go in the **lower third** by default, ending just
+  above the captions, because a card at the top covers the face of someone framed closely; `top` puts them under the
+  step label. Full-screen graphics and the step label are not moved.
+- **The plan is kept** with the video (`meta.planned`: the moment, the plan, when): the same moment asked again
+  within a day is answered without the model, so what the owner was shown (on the Clips page, by the assistant's
+  `plan_graphics`) is what the clip gets. "Plan again" (`again: true`) asks the model anew.
 - **Icons**: a title card, a list (its heading and each item) and a key term can carry an icon of the **icon
   library** (`shared/icons.ts`): 168 line icons in nine categories, each with the words it is found by. They are
   Lucide's (ISC licence, the set the interface uses), turned by `scripts/build-icons.mjs` into path data of moves,
@@ -969,7 +981,10 @@ large. One brand colour for all of them.
   "moment" on its Clips page; `make_clip` with `whole: true`): edited as it is, not cut into moments.
 - **In the assistant**: a video is attached to a message with the paperclip (the owner's upload; the model is told
   its name and id), `prepare_video` waits until it is checked and listened to (`listenTo`: free speech finding
-  without a search for moments), then `make_clip` waits for the owner's confirmation as always.
+  without a search for moments), `plan_graphics` answers with the suggested style and what the graphics would show,
+  and the model then asks the owner the two things only they know: whether the video already has subtitles or a
+  title on it (`captions: false`, `hookTitle: false`, or the clip would show them twice) and whether the style is
+  right. Then `make_clip` waits for the owner's confirmation as always.
 
 ## Safety and privacy
 
