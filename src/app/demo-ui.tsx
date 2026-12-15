@@ -1,8 +1,12 @@
-import { ArrowDown, ArrowUp, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { useState } from "react";
+import { ArrowDown, ArrowUp, Image as ImageIcon, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { fileUrl } from "../lib";
+import { Switch } from "../ui";
+import { MediaPicker } from "./pickers";
 import { EditorSection } from "./CaptionPickers";
 import { demoRecorded, type StorySpec } from "../../shared/formats";
 import {
-  DEMO_MAX_STEPS, demoStepKinds, demoStepNames, demoStepProblem, demoStepsSeconds, demoUrlProblem, newDemoStep, type DemoStep, type DemoStepKind, type DemoTarget,
+  DEMO_CARD_COLOR, DEMO_MAX_STEPS, demoCardScenes, demoStepKinds, demoStepNames, demoStepProblem, demoStepsSeconds, demoUrlProblem, newDemoStep, type DemoCard, type DemoCards, type DemoStep, type DemoStepKind, type DemoTarget,
 } from "../../shared/demo";
 
 // A product demo in the editor (shared/demo.ts): the steps done on the page while a scene's words are said, and the
@@ -134,6 +138,65 @@ export function DemoSection({ spec, onChange }: { spec: StorySpec; onChange: (sp
           : <span className="hint">A public page that needs no sign-in, with data that is the same on every visit: each recording does the steps again. Record only a site of your own.</span>}
       </label>
       <p className="muted small">{recorded ? "The recording is made. New words or steps record it again when you save, at no charge." : "The app is recorded when the video is made, after the voice."}</p>
+      <DemoCardsFields spec={spec} onChange={onChange} />
     </EditorSection>
+  );
+}
+
+/** One title card's words. */
+function CardFields({ name, card, placeholder, onChange }: { name: string; card: DemoCard; placeholder: [string, string]; onChange: (card: DemoCard) => void }) {
+  return (
+    <div className="row wrap" style={{ gap: 10 }}>
+      <label className="field grow"><span className="small">{name}: title</span>
+        <input className="input" maxLength={100} value={card.title} placeholder={placeholder[0]} onChange={(e) => onChange({ ...card, title: e.target.value })} />
+      </label>
+      <label className="field grow"><span className="small">Line under it <span className="muted">(optional)</span></span>
+        <input className="input" maxLength={160} value={card.line} placeholder={placeholder[1]} onChange={(e) => onChange({ ...card, line: e.target.value })} />
+      </label>
+    </div>
+  );
+}
+/**
+ * A demo's title cards (shared/demo.ts): the intro over the first scene and the outro over the last, on one colour
+ * under one logo: the site's own icon when the demo was written for the owner, or a picture they choose.
+ */
+function DemoCardsFields({ spec, onChange }: { spec: StorySpec; onChange: (spec: StorySpec) => void }) {
+  const demo = spec.demo!, cards: DemoCards = demo.cards ?? { color: DEMO_CARD_COLOR };
+  const [picking, setPicking] = useState(false);
+  const set = (next: DemoCards) => onChange({ ...spec, demo: { ...demo, cards: next.intro || next.outro || next.logo ? next : undefined } });
+  const host = (() => { try { return new URL(demo.url).hostname.replace(/^www\./, ""); } catch { return ""; } })();
+  const shown = demoCardScenes(cards, spec.scenes.length);
+  const toggle = (which: "intro" | "outro", on: boolean) => {
+    const { [which]: _gone, ...rest } = cards;
+    set(on ? { ...cards, [which]: which === "intro" ? { title: spec.title || "See how it works", line: "" } : { title: "Try it yourself", line: host } } : rest);
+  };
+  return (
+    <div className="stack demo-cards" style={{ gap: 10 }}>
+      <span className="small strong-label">Title cards</span>
+      <span className="row" style={{ gap: 10 }}><Switch checked={!!cards.intro} onChange={(on) => toggle("intro", on)} label="Intro card" /><span className="small">Intro card, over the first scene's words</span></span>
+      {cards.intro && <CardFields name="Intro" card={cards.intro} placeholder={["Add a task in Tiny Tasks", "In 30 seconds"]} onChange={(intro) => set({ ...cards, intro })} />}
+      <span className="row" style={{ gap: 10 }}><Switch checked={!!cards.outro} onChange={(on) => toggle("outro", on)} label="Outro card" /><span className="small">Outro card, over the last scene's words</span></span>
+      {cards.outro && <CardFields name="Outro" card={cards.outro} placeholder={["Try it free", host || "your-app.com"]} onChange={(outro) => set({ ...cards, outro })} />}
+      {(cards.intro || cards.outro) && (
+        <>
+          <div className="row wrap" style={{ gap: 12, alignItems: "center" }}>
+            {cards.logo
+              ? <img className="demo-logo" src={fileUrl(cards.logo)} alt="The logo on the cards" />
+              : <span className="demo-logo none" aria-hidden="true"><ImageIcon size={18} /></span>}
+            <button type="button" className="btn sm" onClick={() => setPicking(true)}>{cards.logo ? "Change logo" : "Add your logo"}</button>
+            {cards.logo && <button type="button" className="btn sm ghost" onClick={() => { const { logo: _logo, ...rest } = cards; set(rest); }}>No logo</button>}
+            <label className="row small" style={{ gap: 8, alignItems: "center" }}><span>Colour</span>
+              <input type="color" value={cards.color} aria-label="The cards' colour" onChange={(e) => set({ ...cards, color: e.target.value })} />
+            </label>
+          </div>
+          <span className="hint">
+            {cards.logo ? "The logo is the one we found on your site, or the one you chose." : "We found no logo on your site: add yours (PNG, JPG or WebP, under 1.5 MB), or leave the cards without one."}
+            {" "}A card covers the app while its scene's words are said, so those scenes do no steps.
+            {(!!cards.intro !== shown.intro || !!cards.outro !== shown.outro) && " With this few scenes there is no room for it: a scene between the cards has to show the app."}
+          </span>
+        </>
+      )}
+      {picking && <MediaPicker type="image" title="Choose your logo" allowUpload onClose={() => setPicking(false)} onPick={(a) => { set({ ...cards, logo: a.id }); setPicking(false); }} />}
+    </div>
   );
 }

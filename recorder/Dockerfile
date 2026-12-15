@@ -6,6 +6,8 @@ ENV NODE_ENV=production
 WORKDIR /app
 RUN npm install --no-audit --no-fund --omit=dev playwright@1.63.0 && npm cache clean --force
 COPY server.cjs record.cjs /app/
+# The recording's own sounds: keys, clicks, pops and a whoosh.
+COPY sounds /app/sounds
 # Pages are the customers': the browser never runs as root, and the machine holds no secrets.
 USER pwuser
 EXPOSE 8080

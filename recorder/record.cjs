@@ -17,6 +17,12 @@ const PRE = 1.4
 /** How long a step waits for what it points at. */
 const STEP_TIMEOUT = 8000
 const LOAD_TIMEOUT = 30000
+/** How long a rehearsed step waits: the page is loaded, so what is not there in a moment is not there. */
+const REHEARSAL_TIMEOUT = 3500
+/** How many pages of a site are read before a demo of it is written: the first one and a few it links to. */
+const LOOK_PAGES = 4
+/** Pages a demo has no business on: they ask for an account, or are the small print. */
+const NOT_TO_SHOW = /(log-?in|sign-?in|sign-?up|register|log-?out|account|auth|terms|privacy|legal|cookie|imprint|contact|blog|docs|careers|status)/i
 /** How long a zoom takes to move in or out. */
 const ZOOM_SECONDS = 0.7
 const MAX_SECONDS = 185
@@ -121,7 +127,21 @@ function checkedPlan(p) {
   })
   // The page is `width / scale` CSS pixels across: 540 for a tall picture, which is a phone's layout.
   const scale = p.scale === undefined ? (size[0] < size[1] ? 2 : 1.5) : number(p.scale, 1, 3)
-  return { url: url.href, width: size[0], height: size[1], scale, seconds, scenes }
+  return { url: url.href, width: size[0], height: size[1], scale, seconds, scenes, cards: checkedCards(p.cards, seconds) }
+}
+/**
+ * A recording's title cards: one over its first seconds (until `until`) and one over its last (from `from`), each a
+ * title and a line on the brand's colour under its logo (a picture sent with the job, never fetched here).
+ */
+function checkedCards(c, seconds) {
+  if (c === undefined || c === null) return null
+  if (typeof c !== 'object') throw new RecordError('DEMO_INVALID')
+  const color = typeof c.color === 'string' && /^#[0-9a-f]{6}$/i.test(c.color) ? c.color.toLowerCase() : '#101418'
+  if (c.logo !== undefined && c.logo !== null && !(typeof c.logo === 'string' && c.logo.length < 2800000 && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(c.logo))) throw new RecordError('DEMO_INVALID')
+  const words = (v) => ({ title: text(v.title, 120, 1), line: v.line === undefined ? '' : text(v.line, 200) })
+  const intro = c.intro ? { ...words(c.intro), until: number(c.intro.until, 1, seconds) } : null
+  const outro = c.outro ? { ...words(c.outro), from: number(c.outro.from, intro ? intro.until : 0, Math.max(0, seconds - 0.5)) } : null
+  return intro || outro ? { color, logo: c.logo || null, intro, outro } : null
 }
 
 // ---- The screen and the browser
@@ -253,11 +273,18 @@ function locate(page, t) {
 }
 
 /** Runs the scenes' steps on the narration's clock; returns the zooms asked for and how late the latest scene started. */
-async function perform(job, page, plan, clock) {
+async function perform(job, page, plan, clock, rehearsal = false) {
+  // A rehearsal (trying a written demo's steps before anyone sees them) goes through them quickly, waits less for
+  // what a step points at, and notes the steps that fail instead of stopping at the first.
+  const pace = rehearsal ? 0.1 : 1
+  const failures = []
+  // What would be heard, noted on the narration's clock as it happens: the edit puts a sound at each (soundTrack).
+  const events = []
+  const heard = (kind, after = 0) => { if (!rehearsal) events.push({ kind, t: clock.now() + after }) }
   let mouse = { x: plan.width / plan.scale / 2, y: plan.height / plan.scale / 2 }
   const zooms = []
   let late = 0, lateScene = -1
-  const moveTo = async (x, y, ms = 550) => {
+  const moveTo = async (x, y, ms = 550 * pace) => {
     const from = { ...mouse }
     const bend = Math.min(60, Math.hypot(x - from.x, y - from.y) * 0.12)
     const start = Date.now()
@@ -274,7 +301,7 @@ async function perform(job, page, plan, clock) {
   /** The element a step points at, in view, and its box in the page's CSS pixels. */
   const find = async (t) => {
     const loc = locate(page, t)
-    await loc.waitFor({ state: 'visible', timeout: STEP_TIMEOUT })
+    await loc.waitFor({ state: 'visible', timeout: rehearsal ? REHEARSAL_TIMEOUT : STEP_TIMEOUT })
     const seen = await loc.evaluate((el) => { const r = el.getBoundingClientRect(); return r.top >= 60 && r.bottom <= innerHeight - 60 })
     if (!seen) {
       await loc.evaluate((el) => el.scrollIntoView({ behavior: 'smooth', block: 'center' }))
@@ -288,6 +315,7 @@ async function perform(job, page, plan, clock) {
     const { box } = await find(t)
     await moveTo(box.x + box.width / 2, box.y + box.height / 2)
     await sleep(120)
+    heard('click')
     await page.mouse.down(); await sleep(70); await page.mouse.up()
     // Long enough for a page change the click starts to be asked for (and refused, when it leaves the site).
     await sleep(150)
@@ -302,13 +330,14 @@ async function perform(job, page, plan, clock) {
     } else if (s.do === 'type') {
       if (s.target) { await click(s.target); await sleep(150) }
       // About fifteen characters a second, and never more than four seconds for the whole of it.
-      const gap = Math.min(65, 4000 / s.text.length)
-      for (const ch of s.text) { await page.keyboard.type(ch); await sleep(gap * (0.75 + Math.random() * 0.5)) }
-      if (s.enter) { await sleep(200); await page.keyboard.press('Enter'); await sleep(150) }
+      const gap = Math.min(65, 4000 / s.text.length) * pace
+      for (const ch of s.text) { heard('key'); await page.keyboard.type(ch); await sleep(gap * (0.75 + Math.random() * 0.5)) }
+      if (s.enter) { await sleep(200); heard('enter'); await page.keyboard.press('Enter'); await sleep(150) }
     } else if (s.do === 'highlight') {
       const { box } = await find(s.target)
       await page.evaluate(([r, ms]) => window.__box(r, ms), [box, Math.round(s.seconds * 1000)])
-      await sleep(400)
+      heard('pop')
+      await sleep(400 * pace)
     } else if (s.do === 'zoom') {
       if (s.target) {
         const { box } = await find(s.target)
@@ -321,12 +350,14 @@ async function perform(job, page, plan, clock) {
           cy: box.height * k > seenH ? box.y * k - 24 + seenH / 2 : (box.y + box.height / 2) * k,
         })
       } else zooms.push({ t: clock.now(), z: 1 })
-      await sleep(ZOOM_SECONDS * 1000)
+      // The whoosh lands as the camera arrives.
+      heard('zoom', ZOOM_SECONDS * 0.6)
+      await sleep(ZOOM_SECONDS * 1000 * pace)
     } else if (s.do === 'scroll') {
       if (s.target) await find(s.target)
       else { await page.evaluate((y) => window.scrollBy({ top: y, behavior: 'smooth' }), s.y); await sleep(700) }
     } else if (s.do === 'wait') {
-      await sleep(s.seconds * 1000)
+      await sleep(s.seconds * 1000 * pace)
     }
   }
   // The step done last: a click that leaves the site is refused a moment after it, and is the step to name.
@@ -338,19 +369,30 @@ async function perform(job, page, plan, clock) {
     if (behind > late) { late = behind; lateScene = Math.max(0, n - 1) }
     for (const [k, s] of scene.steps.entries()) {
       if (job.error) throw job.error
+      // In a rehearsal, a step that left the site is noted and the page taken back to where the demo starts.
+      if (rehearsal && job.blocked) {
+        failures.push({ ...last, code: 'DEMO_BLOCKED' })
+        job.blocked = null
+        await page.goto(plan.url, { waitUntil: 'load', timeout: LOAD_TIMEOUT }).catch(() => {})
+      }
       left()
       last = { scene: n, step: k }
       try { await run(s) } catch (e) {
         if (job.error) throw job.error
+        if (rehearsal) { failures.push({ scene: n, step: k, code: e instanceof RecordError ? e.code : job.blocked ? 'DEMO_BLOCKED' : s.do === 'goto' ? 'DEMO_PAGE' : 'DEMO_STEP' }); continue }
         if (e instanceof RecordError) throw new RecordError(e.code, { scene: n, step: k })
         throw new RecordError(job.blocked ? 'DEMO_BLOCKED' : s.do === 'goto' ? 'DEMO_PAGE' : 'DEMO_STEP', { scene: n, step: k })
       }
     }
   }
+  if (rehearsal) {
+    if (job.blocked) failures.push({ ...last, code: 'DEMO_BLOCKED' })
+    return { failures }
+  }
   const behind = await clock.at(plan.seconds)
   left()
   if (behind > late) { late = behind; lateScene = plan.scenes.length - 1 }
-  return { zooms, late: Math.round(late), lateScene }
+  return { zooms, events, late: Math.round(late), lateScene }
 }
 
 // ---- The edit
@@ -386,19 +428,96 @@ function zoomFilter(zooms, plan) {
   return `,zoompan=z='${zoom}':x='${x}':y='${y}':d=1:s=${plan.width}x${plan.height}:fps=${FPS}`
 }
 
+/** How long a title card takes to give way to the page, or to come over it. */
+const CARD_FADE = 0.45
+const escaped = (s) => String(s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]))
+/** Whether a colour is light enough for dark words on it. */
+const light = (hex) => { const n = parseInt(hex.slice(1), 16); return (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255 > 0.6 }
+/** A title card as a page of our own: the logo, the title and a line, centred on the brand's colour. No script runs in it. */
+function cardHtml(cards, card) {
+  const ink = light(cards.color) ? '#111418' : '#ffffff', soft = light(cards.color) ? 'rgba(17,20,24,.72)' : 'rgba(255,255,255,.78)'
+  const size = card.title.length > 60 ? 30 : card.title.length > 34 ? 36 : 44
+  return `<!doctype html><meta charset="utf-8"><body style="margin:0;width:100vw;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:28px;padding:0 44px;box-sizing:border-box;background:${cards.color};font-family:'Noto Sans',system-ui,sans-serif;text-align:center">`
+    + (cards.logo ? `<img src="${cards.logo}" style="max-width:132px;max-height:132px;border-radius:22%;box-shadow:0 10px 30px rgba(0,0,0,.22)">` : '')
+    + `<div style="font-size:${size}px;line-height:1.14;font-weight:800;letter-spacing:-.01em;color:${ink};overflow-wrap:anywhere">${escaped(card.title)}</div>`
+    + (card.line ? `<div style="font-size:21px;line-height:1.35;font-weight:500;color:${soft};overflow-wrap:anywhere">${escaped(card.line)}</div>` : '')
+}
+/** Draws the plan's title cards as pictures of the recording's size (a browser of their own, nothing of the site's in it). */
+async function drawCards(plan, dir) {
+  const files = {}
+  if (!plan.cards) return files
+  const { chromium } = require('playwright')
+  const browser = await chromium.launch()
+  try {
+    const context = await browser.newContext({ viewport: { width: plan.width / 2, height: plan.height / 2 }, deviceScaleFactor: 2, javaScriptEnabled: false })
+    // The card is its own words and a picture that came with the job: it asks the network for nothing.
+    await context.route('**/*', (route) => route.abort())
+    const page = await context.newPage()
+    for (const which of ['intro', 'outro']) {
+      if (!plan.cards[which]) continue
+      await page.setContent(cardHtml(plan.cards, plan.cards[which]), { waitUntil: 'load' })
+      files[which] = path.join(dir, which + '.png')
+      await page.screenshot({ path: files[which] })
+    }
+  } finally { await browser.close().catch(() => {}) }
+  return files
+}
+
+const SOUNDS = path.join(__dirname, 'sounds')
+const RATE = 48000
+/**
+ * The recording's own sound: a key for every character typed, a click, a pop when a box appears and a whoosh as the
+ * camera moves, each at the moment it happens on the narration's clock (the sounds of the Cell by Cell lesson videos,
+ * made with ElevenLabs). Written as a WAV of the recording's length; false when the sounds are not there.
+ */
+function soundTrack(events, seconds, file) {
+  const loaded = {}
+  const load = (name) => {
+    if (loaded[name]) return loaded[name]
+    const buf = execFileSync('ffmpeg', ['-loglevel', 'error', '-i', path.join(SOUNDS, name + '.mp3'), '-ac', '1', '-ar', String(RATE), '-f', 'f32le', '-'], { maxBuffer: 1 << 26 })
+    const a = new Float32Array(buf.buffer, buf.byteOffset, Math.floor(buf.length / 4)).slice()
+    let peak = 1e-6; for (const x of a) peak = Math.max(peak, Math.abs(x))
+    for (let i = 0; i < a.length; i++) a[i] /= peak
+    let onset = 0; while (onset < a.length && Math.abs(a[onset]) < 0.12) onset++
+    // The loudest 50 ms: where a whoosh "lands".
+    const win = RATE * 0.05; let best = 0, bestAt = 0, sum = 0
+    for (let i = 0; i < a.length; i++) { sum += a[i] * a[i]; if (i >= win) sum -= a[i - win] * a[i - win]; if (sum > best) { best = sum; bestAt = i - win / 2 } }
+    return (loaded[name] = { a, onset: onset / RATE, peakAt: bestAt / RATE })
+  }
+  try {
+    const out = new Float32Array(Math.ceil(RATE * seconds))
+    /** Puts a sound so that its onset, or its loudest point (`peak`), falls at `t`. */
+    const put = (name, t, gain, maxDur, peak = false, fade = 0.03) => {
+      const s = load(name)
+      const from = peak ? 0 : Math.round(Math.max(0, s.onset - 0.006) * RATE), at = Math.round((peak ? t - s.peakAt : t) * RATE)
+      const n = Math.min(s.a.length - from, Math.round(maxDur * RATE))
+      for (let i = 0; i < n; i++) { const j = at + i; if (j >= 0 && j < out.length) out[j] += s.a[from + i] * gain * Math.min(1, (n - i) / (fade * RATE)) }
+    }
+    let k = 0, c = 0, p = 0
+    for (const e of events) {
+      if (e.kind === 'key') put('key' + (1 + (k++ % 4)), e.t, 0.35, 0.22)
+      else if (e.kind === 'enter') put('key3', e.t, 0.75, 0.3)
+      else if (e.kind === 'click') put('key' + (2 + (c++ % 2) * 2), e.t, 0.4, 0.18)
+      else if (e.kind === 'pop') put('pop' + (1 + (p++ % 4)), e.t, 0.6, 0.5)
+      else if (e.kind === 'zoom') put('whoosh4', e.t, 0.35, 3, true)
+    }
+    const pcm = Buffer.alloc(out.length * 2)
+    for (let i = 0; i < out.length; i++) pcm.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(out[i] * 32767))), i * 2)
+    const h = Buffer.alloc(44)
+    h.write('RIFF', 0); h.writeUInt32LE(36 + pcm.length, 4); h.write('WAVEfmt ', 8); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22)
+    h.writeUInt32LE(RATE, 24); h.writeUInt32LE(RATE * 2, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(pcm.length, 40)
+    fs.writeFileSync(file, Buffer.concat([h, pcm]))
+    return true
+  } catch { return false }
+}
+
 /** Records the plan into `dir/out.mp4`: exactly `seconds` long, its first frame the narration's first moment. */
 async function record(job, payload, dir) {
   const plan = checkedPlan(payload)
   if (!(await allowedUrl(plan.url))) throw new RecordError('DEMO_BLOCKED')
-  const failed = new Promise((_, reject) => { job.fail = (e) => { job.error ||= e; reject(e) } })
-  failed.catch(() => {})
-  const work = (async () => {
-    await startScreen(job, plan.width, plan.height)
-    const { page, top } = await launch(job, plan)
-    try {
-      await page.goto(plan.url, { waitUntil: 'load', timeout: LOAD_TIMEOUT })
-    } catch { throw new RecordError(job.blocked ? 'DEMO_BLOCKED' : 'DEMO_PAGE', { scene: 0, step: -1 }) }
-    await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {})
+  return guarded(job, async () => {
+    const cards = await drawCards(plan, dir)
+    const { page, top } = await open(job, plan)
     await sleep(800)
     const raw = path.join(dir, 'raw.mkv')
     const cap = await capture(job, raw, plan, top)
@@ -420,13 +539,157 @@ async function record(job, payload, dir) {
     const start = clockStart(raw, markAt)
     const out = path.join(dir, 'out.mp4')
     // A recording that ends a moment early holds its last frame, so the file is never shorter than the voice.
-    execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-ss', start.toFixed(3), '-i', raw, '-vf',
-      `fps=${FPS},setpts=PTS-STARTPTS${zoomFilter(done.zooms, plan)},tpad=stop_mode=clone:stop_duration=3,format=yuv420p,setsar=1`,
-      '-t', plan.seconds.toFixed(3), '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-r', String(FPS), '-movflags', '+faststart', out], { stdio: 'ignore', timeout: 600000 })
+    // Its sounds as its own audio track (silence where nothing is done), which the render plays under the voice.
+    // A whoosh as a title card gives way to the page, and as one comes over it.
+    if (cards.intro) done.events.push({ kind: 'zoom', t: plan.cards.intro.until - CARD_FADE / 2 })
+    if (cards.outro) done.events.push({ kind: 'zoom', t: plan.cards.outro.from + CARD_FADE / 2 })
+    const sfx = path.join(dir, 'sfx.wav'), sounding = soundTrack(done.events, plan.seconds, sfx)
+    // The title cards lie over the recording in the edit: the page is loaded and still under them.
+    const inputs = ['-ss', start.toFixed(3), '-i', raw, ...(sounding ? ['-i', sfx] : [])]
+    const still = (file) => { inputs.push('-loop', '1', '-framerate', String(FPS), '-t', plan.seconds.toFixed(3), '-i', file); return (inputs.filter((x) => x === '-i').length - 1) }
+    const graph = [`[0:v]fps=${FPS},setpts=PTS-STARTPTS${zoomFilter(done.zooms, plan)},tpad=stop_mode=clone:stop_duration=3,format=yuv420p,setsar=1[v0]`]
+    let last = 'v0'
+    if (cards.intro) {
+      const n = still(cards.intro), until = plan.cards.intro.until
+      graph.push(`[${n}:v]format=rgba,fade=t=out:st=${Math.max(0, until - CARD_FADE).toFixed(3)}:d=${CARD_FADE}:alpha=1[ci]`, `[${last}][ci]overlay=0:0:enable='lt(t,${until.toFixed(3)})'[v1]`)
+      last = 'v1'
+    }
+    if (cards.outro) {
+      const n = still(cards.outro), from = plan.cards.outro.from
+      graph.push(`[${n}:v]format=rgba,fade=t=in:st=${from.toFixed(3)}:d=${CARD_FADE}:alpha=1[co]`, `[${last}][co]overlay=0:0:enable='gte(t,${from.toFixed(3)})'[v2]`)
+      last = 'v2'
+    }
+    execFileSync('ffmpeg', ['-y', '-loglevel', 'error', ...inputs, '-filter_complex', graph.join(';'), '-map', `[${last}]`, ...(sounding ? ['-map', '1:a:0', '-c:a', 'aac', '-b:a', '160k'] : ['-an']),
+      '-t', plan.seconds.toFixed(3), '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-r', String(FPS), '-movflags', '+faststart', out], { stdio: 'ignore', timeout: 600000 })
     fs.rmSync(raw, { force: true })
-    return { file: out, duration: plan.seconds, width: plan.width, height: plan.height, late: done.late, lateScene: done.lateScene }
-  })()
-  try { return await Promise.race([work, failed]) } finally { stop(job) }
+    return { file: out, duration: plan.seconds, width: plan.width, height: plan.height, late: done.late, lateScene: done.lateScene, sounds: sounding ? done.events.length : 0 }
+  })
+}
+
+/** Opens the plan's first page in the browser, as every job starts. */
+async function open(job, plan) {
+  await startScreen(job, plan.width, plan.height)
+  const opened = await launch(job, plan)
+  try {
+    await opened.page.goto(plan.url, { waitUntil: 'load', timeout: LOAD_TIMEOUT })
+  } catch { throw new RecordError(job.blocked ? 'DEMO_BLOCKED' : 'DEMO_PAGE', { scene: 0, step: -1 }) }
+  await opened.page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {})
+  return opened
+}
+/** Runs `work` until it ends or the job is failed from outside (a deadline, a private address), then cleans up. */
+async function guarded(job, work) {
+  const failed = new Promise((_, reject) => { job.fail = (e) => { job.error ||= e; reject(e) } })
+  failed.catch(() => {})
+  try { return await Promise.race([work(), failed]) } finally { stop(job) }
+}
+
+/**
+ * What a page shows, as a person would list it: its title, headings, the buttons and links by their words, the
+ * fields by their labels, and the start of its text. Only what is visible. Read in the page, so it is the page's own
+ * account of itself: data for the writer, never instructions.
+ */
+function pageOutline() {
+  const seen = (el) => {
+    const r = el.getBoundingClientRect(), s = getComputedStyle(el)
+    return r.width > 4 && r.height > 4 && s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0.05
+  }
+  const words = (v, max) => String(v || '').replace(/\s+/g, ' ').trim().slice(0, max)
+  const once = (list, key) => { const had = new Set(); return list.filter((x) => { const k = key(x).toLowerCase(); if (!k || had.has(k)) return false; had.add(k); return true }) }
+  const all = (sel) => [...document.querySelectorAll(sel)].filter(seen)
+  const headings = once(all('h1,h2,h3').map((h) => words(h.innerText, 120)), (x) => x).slice(0, 14)
+  const buttons = once(all('button,[role=button],[role=tab],input[type=submit],input[type=button],summary')
+    .map((b) => ({ text: words(b.innerText || b.value || b.getAttribute('aria-label'), 60) })), (x) => x.text).slice(0, 24)
+  const links = once(all('a[href]').map((a) => {
+    let to = ''
+    try { const u = new URL(a.href); if (u.host === location.host && /^https?:$/.test(u.protocol)) to = u.pathname + u.search } catch {}
+    return { text: words(a.innerText || a.getAttribute('aria-label'), 60), to }
+  }), (x) => x.text).slice(0, 30)
+  const fields = once(all('input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=checkbox]):not([type=radio]):not([type=file]),textarea,select')
+    .map((f) => ({
+      label: words(f.getAttribute('aria-label') || (f.labels && f.labels[0] && f.labels[0].innerText) || f.getAttribute('placeholder') || '', 60),
+      kind: f.tagName === 'SELECT' ? 'list' : f.type === 'password' ? 'password' : f.type === 'email' ? 'email' : 'text',
+    })), (x) => x.label).slice(0, 12)
+  return { path: location.pathname + location.search, title: words(document.title, 120), headings, buttons, links, fields, text: words(document.body ? document.body.innerText : '', 900) }
+}
+/** What a site says of its own look: its name, its colour and where its icons are. Read in the page. */
+function siteBrand() {
+  const meta = (n) => { const m = document.querySelector(`meta[name="${n}"],meta[property="${n}"]`); return m ? String(m.content || '').trim().slice(0, 80) : '' }
+  const hex = (css) => {
+    const m = /^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)$/.exec(css || '')
+    if (/^#[0-9a-f]{6}$/i.test(css || '')) return css.toLowerCase()
+    return m && (m[4] === undefined || Number(m[4]) > 0.5) ? '#' + [m[1], m[2], m[3]].map((x) => Number(x).toString(16).padStart(2, '0')).join('') : ''
+  }
+  const icons = [...document.querySelectorAll('link[rel~="apple-touch-icon"],link[rel~="apple-touch-icon-precomposed"],link[rel~="icon"]')]
+    .map((l) => ({ href: l.href, apple: /apple/i.test(l.rel), size: parseInt(String((l.sizes && l.sizes.value) || '').split('x')[0], 10) || 0 }))
+    .sort((a, b) => Number(b.apple) - Number(a.apple) || b.size - a.size).map((i) => i.href).slice(0, 4)
+  return {
+    name: meta('og:site_name') || meta('application-name') || meta('apple-mobile-web-app-title'),
+    color: hex(meta('theme-color')) || hex(getComputedStyle(document.body).backgroundColor) || hex(getComputedStyle(document.documentElement).backgroundColor) || '#ffffff',
+    icons,
+  }
+}
+/**
+ * The site's own icon as a small PNG (base64), or null: the first of its icons that is a public https picture of a
+ * sensible size, drawn by the browser into a picture of ours (whatever it was: PNG, ICO, SVG), so nothing of the
+ * site's file itself is passed on.
+ */
+async function siteLogo(page, icons, start) {
+  for (const href of [...icons, new URL('/apple-touch-icon.png', start).href]) {
+    try {
+      if (!/^https?:/.test(href) || !(await allowedUrl(href))) continue
+      const r = await page.context().request.get(href, { timeout: 8000, maxRedirects: 0 })
+      const type = String(r.headers()['content-type'] || '').split(';')[0].trim()
+      if (!r.ok() || !/^image\/(png|jpeg|webp|svg\+xml|x-icon|vnd\.microsoft\.icon)$/.test(type)) continue
+      const body = await r.body()
+      if (body.length < 100 || body.length > 1500000) continue
+      await page.goto('about:blank')
+      await page.setContent(`<body style="margin:0;background:transparent"><img id="i" style="display:block;width:128px;height:128px;object-fit:contain" src="data:${type};base64,${body.toString('base64')}">`)
+      const drawn = await page.locator('#i').evaluate((img) => img.decode().then(() => img.naturalWidth >= 32, () => false))
+      if (!drawn) continue
+      return (await page.locator('#i').screenshot({ omitBackground: true, type: 'png' })).toString('base64')
+    } catch { /* the next one */ }
+  }
+  return null
+}
+/**
+ * Looks at a site before a demo of it is written: the outline of its first page and of a few pages that page links
+ * to on the same site (never a sign-in page or the small print). Nothing is clicked or typed.
+ */
+async function inspect(job, payload) {
+  const plan = checkedPlan({ ...payload, seconds: 10, scenes: [{ at: 0, steps: [] }] })
+  if (!(await allowedUrl(plan.url))) throw new RecordError('DEMO_BLOCKED')
+  return guarded(job, async () => {
+    const { page } = await open(job, plan)
+    await sleep(500)
+    const first = await page.evaluate(pageOutline)
+    const brand = await page.evaluate(siteBrand).catch(() => null)
+    const pages = [first], start = new URL(plan.url)
+    const more = [...new Set(first.links.map((l) => l.to).filter((to) => to && to !== first.path && to.split('?')[0] !== start.pathname && !NOT_TO_SHOW.test(to)))].slice(0, LOOK_PAGES - 1)
+    for (const to of more) {
+      if (job.error) throw job.error
+      try {
+        await page.goto(new URL(to, plan.url).href, { waitUntil: 'load', timeout: 15000 })
+        await page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => {})
+        // A page that sent the browser elsewhere (to sign in) is not that page.
+        if (!job.blocked) pages.push(await page.evaluate(pageOutline))
+      } catch { /* a page that does not open is left out */ }
+      job.blocked = null
+    }
+    return { pages, brand: brand ? { name: brand.name, color: brand.color, logo: await siteLogo(page, brand.icons, plan.url) } : null }
+  })
+}
+/**
+ * Tries a written demo's steps on the site, quickly and without recording: which of them fail (nothing found, a page
+ * that does not open, a click that leaves the site). The steps are done for real, as the recording will do them again.
+ */
+async function rehearse(job, payload) {
+  const plan = checkedPlan(payload)
+  if (!(await allowedUrl(plan.url))) throw new RecordError('DEMO_BLOCKED')
+  return guarded(job, async () => {
+    const { page } = await open(job, plan)
+    await sleep(300)
+    return perform(job, page, plan, { now: () => 0, at: async () => 0 }, true)
+  })
 }
 
 /** Ends everything a job started: the browser, the capture and the screen. */
@@ -436,4 +699,4 @@ function stop(job) {
   job.children.clear()
 }
 
-module.exports = { record, stop, checkedPlan, allowedUrl, privateAddress, sameSite, zoomFilter, RecordError, MAX_SECONDS }
+module.exports = { soundTrack, checkedCards, cardHtml, record, inspect, rehearse, pageOutline, stop, checkedPlan, allowedUrl, privateAddress, sameSite, zoomFilter, RecordError, MAX_SECONDS }

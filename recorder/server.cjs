@@ -10,40 +10,53 @@ const http = require('node:http')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { record, stop, RecordError, MAX_SECONDS } = require('./record.cjs')
+const { record, inspect, rehearse, stop, RecordError, MAX_SECONDS } = require('./record.cjs')
 
 const PORT = Number(process.env.PORT) || 8080
-const MAX_BODY = 256 * 1024
+// A job can carry the logo of its title cards.
+const MAX_BODY = 3 * 1024 * 1024
 const ID = /^[a-f0-9-]{36}$/
 /** Finished files wait this long for the Worker. */
 const KEEP_MS = 30 * 60 * 1000
 const jobs = new Map()
-let used = false
+/**
+ * Who this machine works for, once it has opened a page: the job, or the `session` its job named. Writing a demo is
+ * two jobs on one site (a look at it, then a rehearsal of the steps written): they name one session and share the
+ * machine. Nobody else's job is taken afterwards.
+ */
+let owner = null
+/** A machine kept for a session's next job does not wait for it for ever. */
+let idle = null
+const SESSION_IDLE_MS = 4 * 60 * 1000
 
 const log = (...a) => console.log(new Date().toISOString(), ...a)
 const send = (res, status, body) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)) }
 const view = (job) => ({
   status: job.status,
-  ...(job.status === 'completed' && { duration: job.result.duration, files: 1, meta: { width: job.result.width, height: job.result.height, late: job.result.late, lateScene: job.result.lateScene } }),
+  ...(job.status === 'completed' && job.operation === 'record' && { duration: job.result.duration, files: 1, meta: { width: job.result.width, height: job.result.height, late: job.result.late, lateScene: job.result.lateScene } }),
+  // A look at the site answers with its pages' outlines, a rehearsal with the steps that failed.
+  ...(job.status === 'completed' && job.operation !== 'record' && { files: 0, meta: job.result }),
   ...(job.status === 'failed' && { error: job.code, meta: job.meta }),
 })
 const busy = () => [...jobs.values()].some((j) => j.status === 'running')
 
 function start(id, payload) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'demo-'))
-  const job = { id, status: 'running', dir, children: new Set(), started: Date.now() }
+  const job = { id, operation: payload.operation, status: 'running', dir, children: new Set(), started: Date.now() }
   jobs.set(id, job)
-  used = true
+  owner = typeof payload.session === 'string' && ID.test(payload.session) ? payload.session : id
+  clearTimeout(idle)
   // Never longer than the recording itself plus loading, the edit and a margin.
   const deadline = setTimeout(() => job.fail?.(new RecordError('DEMO_TIMEOUT')), (Math.min(MAX_SECONDS, Number(payload.seconds) || MAX_SECONDS) + 240) * 1000)
-  record(job, payload, dir).then(
-    (result) => { job.status = 'completed'; job.result = result; log('record', id, 'done', `late ${result.late} ms`) },
+  const work = payload.operation === 'inspect' ? inspect(job, payload) : payload.operation === 'rehearse' ? rehearse(job, payload) : record(job, payload, dir)
+  work.then(
+    (result) => { job.status = 'completed'; job.result = result; log(payload.operation, id, 'done', payload.operation === 'record' ? `late ${result.late} ms` : '') },
     (e) => {
       job.status = 'failed'
       job.code = e instanceof RecordError ? e.code : 'DEMO_FAILED'
       job.meta = e instanceof RecordError ? e.meta : {}
       // What went wrong goes to the logs by its kind only: nothing a page said is ever written down.
-      if (!job.cancelled) log('record', id, 'failed', job.code, JSON.stringify(job.meta), e instanceof RecordError ? '' : e?.name || '')
+      if (!job.cancelled) log(payload.operation, id, 'failed', job.code, JSON.stringify(job.meta), e instanceof RecordError ? '' : e?.name || '')
     },
   ).finally(() => {
     clearTimeout(deadline)
@@ -51,15 +64,18 @@ function start(id, payload) {
     setTimeout(() => forget(id), job.status === 'completed' ? KEEP_MS : 2 * 60 * 1000).unref()
   })
 }
-function forget(id) {
+function forget(id, keep = false) {
   const job = jobs.get(id)
   if (!job) return
   job.cancelled = true
   if (job.status === 'running') { job.fail?.(new RecordError('DEMO_CANCELLED')); stop(job) }
   jobs.delete(id)
   fs.rm(job.dir, { recursive: true, force: true }, () => {})
-  // A fresh machine for the next customer's page.
-  if (used && !jobs.size) setTimeout(() => process.exit(0), 300)
+  // A fresh machine for the next customer's page; a session's machine waits a little for its next job.
+  if (owner && !jobs.size) {
+    if (keep) { clearTimeout(idle); idle = setTimeout(() => process.exit(0), SESSION_IDLE_MS) }
+    else setTimeout(() => process.exit(0), 300)
+  }
 }
 
 const server = http.createServer((req, res) => {
@@ -75,11 +91,11 @@ const server = http.createServer((req, res) => {
       if (res.writableEnded) return
       let payload
       try { payload = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return send(res, 400, {}) }
-      if (typeof payload?.id !== 'string' || !ID.test(payload.id) || payload.operation !== 'record') return send(res, 400, {})
+      if (typeof payload?.id !== 'string' || !ID.test(payload.id) || !['record', 'inspect', 'rehearse'].includes(payload.operation)) return send(res, 400, {})
       const known = jobs.get(payload.id)
       if (known) return send(res, 200, view(known))
       // One recording per machine: a machine that already ran one is on its way out.
-      if (busy() || used) return send(res, 429, {})
+      if (busy() || (owner && payload.session !== owner)) return send(res, 429, {})
       start(payload.id, payload)
       return send(res, 202, { status: 'running' })
     })
@@ -88,11 +104,11 @@ const server = http.createServer((req, res) => {
   const job = ID.test(parts[1] || '') ? jobs.get(parts[1]) : null
   if (!job) return send(res, 404, {})
   if (req.method === 'GET' && parts.length === 2) return send(res, 200, view(job))
-  if (req.method === 'GET' && parts[2] === 'file' && parts[3] === '0' && job.status === 'completed') {
+  if (req.method === 'GET' && parts[2] === 'file' && parts[3] === '0' && job.status === 'completed' && job.result.file) {
     res.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': fs.statSync(job.result.file).size })
     return fs.createReadStream(job.result.file).pipe(res)
   }
-  if (req.method === 'DELETE' && parts.length === 2) { forget(job.id); return send(res, 200, {}) }
+  if (req.method === 'DELETE' && parts.length === 2) { forget(job.id, url.searchParams.get('keep') === '1'); return send(res, 200, {}) }
   return send(res, 404, {})
 })
 server.listen(PORT, () => log(`recorder listening on ${PORT}`))

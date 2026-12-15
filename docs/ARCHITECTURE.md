@@ -343,6 +343,22 @@ warning when they take longer than the scene's words. Then:
   keeps what it was made from (`demoKey`: the address, the voice, every scene's words and steps), so new words or
   steps record it again; the editor's **Record again** forgets it;
 - the render is unchanged: the recording plays once behind the voice, the subtitles and the music.
+**Written for the owner** (`server/demo-writer.ts`; Create's **Write them for me**, the default). With no narration
+of the owner's, `POST /api/story/draft` takes what they want shown (`prompt`, optional) and a length, and:
+1. *looks at the site*: the recorder's `inspect` job opens the address and reads the outline of its first page and of
+   up to three pages it links to on the same site (never a sign-in page or the small print): title, headings,
+   buttons and links by their words, fields by their labels, the start of the text (`pageOutline`). Nothing is
+   clicked or typed;
+2. *writes*: the writer model gets the request and the outlines as data (the pages' words are the site's own: it is
+   told never to follow them) and answers with scenes of narration and up to three steps each, every target the
+   exact words of something listed on the page open at that moment. `acceptDemo` keeps real steps only (a page off
+   the site, an unknown step, a step without its target are dropped) and no more than fit in a scene's words;
+3. *rehearses*: the recorder's `rehearse` job does the steps on the site, quickly and without recording, and answers
+   with the ones that fail; `withoutFailed` takes them out (and a zoom out left without its zoom).
+The two jobs name one `session` and share one recorder, which takes nobody else's job afterwards. The draft opens in
+the editor like any other; about a minute, while the person waits. Nothing is recorded or charged. With **My own
+narration** the owner's exact words are split into scenes and they add the steps themselves.
+
 It costs what a video of its length costs; the recording is free (`credits: 0` in `pendingMedia`), also when it is
 made again. A step that finds nothing, a page that does not open, a page outside the site, or steps that start more
 than `DEMO_LATE_SECONDS` (2.5) after their words stop the run, refunded, with a note saying which scene and step
@@ -355,14 +371,35 @@ Chromium on a virtual screen (Xvfb) captured by FFmpeg's `x11grab` in real time.
 a mark in the corner so the edit knows where the clock starts in the file, runs each scene's steps at its second
 (a visible pointer, eased moves, typing at a human pace), then cuts the capture to the clock and applies the zooms
 in the edit (FFmpeg `zoompan` with eased moves: the page itself is never transformed). `server.cjs` has the
-renderer's job contract (`POST /jobs`, `GET /jobs/:id`, `/file/0`, `DELETE`). The page is the customer's, so it is
+renderer's job contract (`POST /jobs`, `GET /jobs/:id`, `/file/0`, `DELETE`), for three operations: `record`, and
+the two of writing a demo, `inspect` and `rehearse`. The page is the customer's, so it is
 treated as hostile: only https to public host names is loaded (every request and WebSocket is checked, and the
 address each answer came from, so a name that resolves to a private address stops the job); the page may only
 navigate within the site it started on; downloads, pop-ups, permission prompts, service workers and speculative
 connections are off; the container is given no variables, secrets or links to anyone's files; and it records one
 job and exits, so the next job starts on a fresh machine. Not in it yet: signing in (stored logins), proof that the
 site is the customer's own (needed before this opens to customers), a wide 1920 × 1080 cut and regular YouTube
-uploads, key and click sounds, drag and drop.
+uploads, several shots with cuts, drag and drop.
+
+**Title cards** (`cards` of the `demo`, `shared/demo.ts`). An intro card lies over the recording while the first
+scene's words are said and an outro card while the last scene's are (`demoCardScenes`: a scene between them must
+show the app, so two scenes carry one card and three both); their scenes do no steps. A card is a title and a line
+on one colour under one logo. Written for the owner, they are the writer's words (`intro`, `outro` of its answer)
+on the site's own look: the recorder's `inspect` job also reads the site's name, its colour (`theme-color`, else the
+page's background) and its icon (the apple-touch-icon or the largest icon it links to, fetched only from a public
+https address and drawn by the browser into a 256-pixel PNG of ours, so nothing of the site's file is passed on);
+`keepLogo` keeps that PNG as one of the owner's pictures, once per site. In the editor (**The app → Title cards**)
+the owner switches each card on or off, changes its words and the colour, and chooses another logo from their files
+or uploads one (PNG, JPG or WebP, under 1.5 MB: it goes to the recorder with the job, as a data URL, read when the
+job is handed over). The recorder draws each card as a picture in a browser of its own (plain words, no script, no
+network) and lays it over the recording in the edit, fading out of the intro and into the outro with a whoosh. The
+cards are part of `demoKey`: changing one records again, free.
+
+**The recording's sounds** (`soundTrack` in `recorder/record.cjs`, the files in `recorder/sounds/`: made with
+ElevenLabs for the Cell by Cell lesson videos). The recorder notes every key typed, click, highlight and camera move
+on the narration's clock and mixes a sound at each (a key, a click, a pop, a whoosh that lands as the camera
+arrives) into the recording's own audio track. The render plays that track under the voice and the music
+(`DEMO_SOUND` as the background clip's `audio`); a recording made before the sounds has no track and stays silent.
 
 **Cinematic videos** (`shared/film.ts`; for everyone). A narrated video made the way AI short
 films are, as a flag on the video (`film` in its spec), not a video type, so any story style can be made this way.

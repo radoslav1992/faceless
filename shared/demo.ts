@@ -16,6 +16,8 @@ import { z } from "zod";
 export const DEMO_MAX_STEPS = 12;
 /** The picture a demo is recorded in: the page is `width / scale` CSS pixels across (540: a phone's layout). */
 export const DEMO_FRAME = { width: 1080, height: 1920, scale: 2 } as const;
+/** How loud a demo's own sounds (keys, clicks, pops, the camera's whoosh) play under the voice and the music (0–1). */
+export const DEMO_SOUND = 0.5;
 /** How late a scene's steps may start before the recording is refused (seconds): the picture would trail the voice. */
 export const DEMO_LATE_SECONDS = 2.5;
 
@@ -81,9 +83,42 @@ export function demoPageOnSite(page: string, start: string): boolean {
   } catch { return false; }
 }
 export const demoUrlSchema = z.string().trim().max(500).refine((u) => !demoUrlProblem(u), "Only a public https website can be recorded.");
+/** A title card: a title and, under it, a line (a tagline, the site's address). */
+export const demoCardSchema = z.object({ title: z.string().trim().min(1).max(100), line: z.string().trim().max(160).default("") });
+export type DemoCard = z.infer<typeof demoCardSchema>;
+/** The colour a card has when the site names none. */
+export const DEMO_CARD_COLOR = "#101418";
+/** The largest logo a card takes: it goes to the recorder with the job. */
+export const DEMO_LOGO_BYTES = 1_500_000;
+/**
+ * A demo's title cards: `intro` lies over the recording while the first scene's words are said, `outro` while the
+ * last scene's are, each on the brand's colour under its logo (one of the owner's pictures: the site's own icon,
+ * found when the demo was written, or one they chose).
+ */
+export const demoCardsSchema = z.object({
+  logo: z.uuid().optional(),
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/).default(DEMO_CARD_COLOR),
+  intro: demoCardSchema.optional(),
+  outro: demoCardSchema.optional(),
+});
+export type DemoCards = z.infer<typeof demoCardsSchema>;
+/**
+ * Which of a demo's cards are shown: the intro over its first scene and the outro over its last, while a scene is
+ * left between them to show the app (two scenes for one card, three for both). Their scenes do no steps.
+ */
+export function demoCardScenes(cards: DemoCards | undefined, scenes: number): { intro: boolean; outro: boolean } {
+  const intro = !!cards?.intro && scenes >= 2;
+  return { intro, outro: !!cards?.outro && scenes >= (intro ? 3 : 2) };
+}
+/** Whether scene `index` of `scenes` is said over a title card. */
+export const demoCardOver = (cards: DemoCards | undefined, index: number, scenes: number): "intro" | "outro" | null => {
+  const shown = demoCardScenes(cards, scenes);
+  return shown.intro && index === 0 ? "intro" : shown.outro && index === scenes - 1 ? "outro" : null;
+};
 export const demoSchema = z.object({
   /** The page the recording starts on. */
   url: demoUrlSchema,
+  cards: demoCardsSchema.optional(),
   /** Server-owned: what the recording kept as the video's background clip was made from (demoKey); another key records again. */
   recorded: z.string().max(60).optional(),
 });

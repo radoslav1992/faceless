@@ -32,7 +32,7 @@ import {
 import { PRESENTER_ENGINES } from "../shared/presenter";
 import { CLIP_SECONDS, type ClipModel } from "../shared/credits";
 import { oneShotSeconds, type AdModel } from "../shared/ad";
-import { DEMO_FRAME, DEMO_LATE_SECONDS, demoStepNames, demoStepPayload } from "../shared/demo";
+import { DEMO_FRAME, DEMO_LATE_SECONDS, DEMO_LOGO_BYTES, demoCardScenes, demoStepNames, demoStepPayload } from "../shared/demo";
 import { recordFailures, recordingFile, recordingStatus, releaseRecording, submitRecording, type RecordPayload } from "./recorder";
 import { trackSchema, type Track } from "../shared/track";
 import { FPS, narrationKey, narrationVoice, placeKey, storyScript, storySegments, storyTiming, textWords, voiceRuns, voicedScript } from "../shared/story";
@@ -296,19 +296,44 @@ async function generateMedia(
  * does not open and steps that outlast their words stop the run, with a note saying where.
  */
 async function recordDemo(e: Env, step: WorkflowStep, run: RunInfo, name: string, phase: Phase) {
-  const plan: RecordPayload = await step.do(`${name}-plan`, async () => {
+  const { plan, logoKey }: { plan: RecordPayload; logoKey: string | null } = await step.do(`${name}-plan`, async () => {
     const spec = await loadSpec(e, run.video_id);
     if (isHighlight(spec) || !spec.demo) throw new Error("VIDEO_INVALID");
     const narration = await narrationContext(e, run.user_id, spec);
     const timing = storyTiming(spec.scenes, narration.words, Math.min(180, narration.duration), narration.cuts);
     const s = await patchState(e, run.id, (s) => { (s.jobs ||= {}).record ||= uid(); });
+    const at = (n: number) => Math.round((timing.scenes[n].startFrame / FPS) * 1000) / 1000;
+    // Its title cards lie over its first and last scenes, from and until the second those scenes start; nothing is
+    // done on the page under them.
+    const cards = spec.demo.cards, shown = demoCardScenes(cards, timing.scenes.length), last = timing.scenes.length - 1;
+    const logo = cards?.logo && (shown.intro || shown.outro)
+      ? await e.DB.prepare("SELECT object_key FROM media_assets WHERE id=? AND user_id=? AND status='ready' AND bytes<=?").bind(cards.logo, run.user_id, DEMO_LOGO_BYTES).first<{ object_key: string }>() : null;
     return {
-      id: s.jobs!.record, operation: "record" as const, url: spec.demo.url, ...DEMO_FRAME,
-      // A moment longer than the video, so the render never has to start the recording again from its beginning.
-      seconds: Math.round((timing.frames / FPS + 0.3) * 100) / 100,
-      scenes: timing.scenes.map((t) => ({ at: Math.round((t.startFrame / FPS) * 1000) / 1000, steps: (spec.scenes[t.index].steps ?? []).map(demoStepPayload) })),
+      logoKey: logo?.object_key ?? null,
+      plan: {
+        id: s.jobs!.record, operation: "record" as const, url: spec.demo.url, ...DEMO_FRAME,
+        // A moment longer than the video, so the render never has to start the recording again from its beginning.
+        seconds: Math.round((timing.frames / FPS + 0.3) * 100) / 100,
+        scenes: timing.scenes.map((t, n) => ({ at: at(n), steps: (shown.intro && n === 0) || (shown.outro && n === last) ? [] : (spec.scenes[t.index].steps ?? []).map(demoStepPayload) })),
+        ...(cards && (shown.intro || shown.outro) && {
+          cards: {
+            color: cards.color,
+            ...(shown.intro && { intro: { title: cards.intro!.title, line: cards.intro!.line, until: Math.max(1, at(1)) } }),
+            ...(shown.outro && { outro: { title: cards.outro!.title, line: cards.outro!.line, from: at(last) } }),
+          },
+        }),
+      },
     };
   });
+  /** The job with its cards' logo, read when it is handed over (a picture is more than a step may keep). */
+  const withLogo = async (): Promise<RecordPayload> => {
+    const file = logoKey && plan.cards ? await e.MEDIA.get(logoKey) : null;
+    if (!file || !plan.cards) return plan;
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return { ...plan, cards: { ...plan.cards, logo: `data:${file.httpMetadata?.contentType || "image/png"};base64,${btoa(binary)}` } };
+  };
   /** Says where the recording stopped, for the owner: numbers and the step's kind only. */
   const stopped = async (code: string, note: string): Promise<never> => {
     await step.do(`${name}-note`, async () => { await patchState(e, run.id, (s) => { s.note = note; }); });
@@ -322,7 +347,7 @@ async function recordDemo(e: Env, step: WorkflowStep, run: RunInfo, name: string
       const s = await readState(e, run.id);
       let slot = s.slots?.record ?? null;
       if (slot === null || !s.claims?.["record-accepted"]) {
-        slot = await submitRecording(e, plan, slot, (n) => patchState(e, run.id, (st) => { (st.slots ||= {}).record = n; }).then(() => undefined));
+        slot = await submitRecording(e, await withLogo(), slot, (n) => patchState(e, run.id, (st) => { (st.slots ||= {}).record = n; }).then(() => undefined));
         if (slot === null) return { status: "running" as const };
         await patchState(e, run.id, (st) => { (st.claims ||= {})["record-accepted"] = true; });
       }

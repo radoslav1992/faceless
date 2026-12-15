@@ -16,7 +16,7 @@ import { adModelsFor } from "./ad";
 import { PEOPLE_PHOTOS_OPEN } from "../shared/people";
 import {
   isFilm, isHighlight, paidMoment, playedSounds, presenterNeeded, referencedAssets, referencedLibrary, specCredits, specHook, specSchema, visualPart, type HighlightSpec, type Spec, type StorySpec, freeRedos, demoRecorded } from "../shared/formats";
-import { demoStepProblem } from "../shared/demo";
+import { DEMO_LOGO_BYTES, demoStepProblem } from "../shared/demo";
 import { recorderEnabled } from "./recorder";
 import { storyScript, STORY_MAX_CHARS, STORY_MAX_SECONDS } from "../shared/story";
 import { creditsLabel } from "../shared/credits";
@@ -66,6 +66,12 @@ export async function checkReferences(env: Env, userId: string, spec: Spec, kept
     const photos = (await env.DB.prepare(`SELECT COUNT(*) AS n FROM media_assets WHERE user_id=? AND status='ready' AND mime LIKE 'image/%' AND id IN (${ids.map(() => "?").join(",")})`)
       .bind(userId, ...ids).first<{ n: number }>())?.n ?? 0;
     if (photos !== ids.length) throw new HTTPException(400, { message });
+  }
+  // A demo's logo (shared/demo.ts) is one of the owner's pictures, small enough to go to the recorder with the job.
+  if (spec.demo?.cards?.logo) {
+    const logo = await env.DB.prepare("SELECT mime,bytes FROM media_assets WHERE id=? AND user_id=? AND status='ready'").bind(spec.demo.cards.logo, userId).first<{ mime: string; bytes: number }>();
+    if (!logo || !/^image\/(png|jpeg|webp)$/.test(logo.mime)) throw new HTTPException(400, { message: "Choose a PNG, JPG or WebP picture for the logo." });
+    if (logo.bytes > DEMO_LOGO_BYTES) throw new HTTPException(400, { message: "The logo is too large: choose a picture under 1.5 MB." });
   }
   // An AI voice reads at most STORY_MAX_CHARS; an own voiceover is a recording with sound, up to the render's three minutes.
   if (spec.narration.kind === "voice") {

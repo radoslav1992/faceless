@@ -227,6 +227,8 @@ export const isShotFilm = (spec: StorySpec) => !!spec.film && !spec.backdrop && 
  */
 export const demoKey = (spec: StorySpec) => `demo:${fingerprint(JSON.stringify([
   spec.demo?.url ?? "", spec.narration.kind === "voice" ? spec.narration.voiceId : spec.narration.assetId, spec.scenes.map((s) => [s.text, s.tone, s.steps ?? []]),
+  // Its title cards are drawn into it.
+  spec.demo?.cards ?? null,
 ]))}`;
 /** Whether a demo has the recording of its current words and steps (none is made again). */
 export const demoRecorded = (spec: StorySpec) => !!spec.demo && !!spec.backdrop?.assetId && spec.demo.recorded === demoKey(spec);
@@ -522,6 +524,7 @@ export function referencedAssets(spec: Spec): string[] {
   for (const s of spec.scenes) ids.push(s.imageId, s.clipId, s.assetId);
   if (spec.product) ids.push(...spec.product.assets);
   if (spec.people) ids.push(...spec.people.assets);
+  ids.push(spec.demo?.cards?.logo);
   if (spec.music?.assetId) ids.push(spec.music.assetId);
   if (spec.backdrop?.assetId) ids.push(spec.backdrop.assetId);
   return [...new Set(ids.filter((x): x is string => !!x))];
