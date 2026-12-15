@@ -16,6 +16,8 @@ import { z } from "zod";
 export const DEMO_MAX_STEPS = 12;
 /** The picture a demo is recorded in: the page is `width / scale` CSS pixels across (540: a phone's layout). */
 export const DEMO_FRAME = { width: 1080, height: 1920, scale: 2 } as const;
+/** How loud a demo's own sounds (keys, clicks, pops, the camera's whoosh) play under the voice and the music (0–1). */
+export const DEMO_SOUND = 0.5;
 /** How late a scene's steps may start before the recording is refused (seconds): the picture would trail the voice. */
 export const DEMO_LATE_SECONDS = 2.5;
 

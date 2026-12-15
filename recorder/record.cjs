@@ -264,6 +264,9 @@ async function perform(job, page, plan, clock, rehearsal = false) {
   // what a step points at, and notes the steps that fail instead of stopping at the first.
   const pace = rehearsal ? 0.1 : 1
   const failures = []
+  // What would be heard, noted on the narration's clock as it happens: the edit puts a sound at each (soundTrack).
+  const events = []
+  const heard = (kind, after = 0) => { if (!rehearsal) events.push({ kind, t: clock.now() + after }) }
   let mouse = { x: plan.width / plan.scale / 2, y: plan.height / plan.scale / 2 }
   const zooms = []
   let late = 0, lateScene = -1
@@ -298,6 +301,7 @@ async function perform(job, page, plan, clock, rehearsal = false) {
     const { box } = await find(t)
     await moveTo(box.x + box.width / 2, box.y + box.height / 2)
     await sleep(120)
+    heard('click')
     await page.mouse.down(); await sleep(70); await page.mouse.up()
     // Long enough for a page change the click starts to be asked for (and refused, when it leaves the site).
     await sleep(150)
@@ -313,11 +317,12 @@ async function perform(job, page, plan, clock, rehearsal = false) {
       if (s.target) { await click(s.target); await sleep(150) }
       // About fifteen characters a second, and never more than four seconds for the whole of it.
       const gap = Math.min(65, 4000 / s.text.length) * pace
-      for (const ch of s.text) { await page.keyboard.type(ch); await sleep(gap * (0.75 + Math.random() * 0.5)) }
-      if (s.enter) { await sleep(200); await page.keyboard.press('Enter'); await sleep(150) }
+      for (const ch of s.text) { heard('key'); await page.keyboard.type(ch); await sleep(gap * (0.75 + Math.random() * 0.5)) }
+      if (s.enter) { await sleep(200); heard('enter'); await page.keyboard.press('Enter'); await sleep(150) }
     } else if (s.do === 'highlight') {
       const { box } = await find(s.target)
       await page.evaluate(([r, ms]) => window.__box(r, ms), [box, Math.round(s.seconds * 1000)])
+      heard('pop')
       await sleep(400 * pace)
     } else if (s.do === 'zoom') {
       if (s.target) {
@@ -331,6 +336,8 @@ async function perform(job, page, plan, clock, rehearsal = false) {
           cy: box.height * k > seenH ? box.y * k - 24 + seenH / 2 : (box.y + box.height / 2) * k,
         })
       } else zooms.push({ t: clock.now(), z: 1 })
+      // The whoosh lands as the camera arrives.
+      heard('zoom', ZOOM_SECONDS * 0.6)
       await sleep(ZOOM_SECONDS * 1000 * pace)
     } else if (s.do === 'scroll') {
       if (s.target) await find(s.target)
@@ -371,7 +378,7 @@ async function perform(job, page, plan, clock, rehearsal = false) {
   const behind = await clock.at(plan.seconds)
   left()
   if (behind > late) { late = behind; lateScene = plan.scenes.length - 1 }
-  return { zooms, late: Math.round(late), lateScene }
+  return { zooms, events, late: Math.round(late), lateScene }
 }
 
 // ---- The edit
@@ -407,6 +414,54 @@ function zoomFilter(zooms, plan) {
   return `,zoompan=z='${zoom}':x='${x}':y='${y}':d=1:s=${plan.width}x${plan.height}:fps=${FPS}`
 }
 
+const SOUNDS = path.join(__dirname, 'sounds')
+const RATE = 48000
+/**
+ * The recording's own sound: a key for every character typed, a click, a pop when a box appears and a whoosh as the
+ * camera moves, each at the moment it happens on the narration's clock (the sounds of the Cell by Cell lesson videos,
+ * made with ElevenLabs). Written as a WAV of the recording's length; false when the sounds are not there.
+ */
+function soundTrack(events, seconds, file) {
+  const loaded = {}
+  const load = (name) => {
+    if (loaded[name]) return loaded[name]
+    const buf = execFileSync('ffmpeg', ['-loglevel', 'error', '-i', path.join(SOUNDS, name + '.mp3'), '-ac', '1', '-ar', String(RATE), '-f', 'f32le', '-'], { maxBuffer: 1 << 26 })
+    const a = new Float32Array(buf.buffer, buf.byteOffset, Math.floor(buf.length / 4)).slice()
+    let peak = 1e-6; for (const x of a) peak = Math.max(peak, Math.abs(x))
+    for (let i = 0; i < a.length; i++) a[i] /= peak
+    let onset = 0; while (onset < a.length && Math.abs(a[onset]) < 0.12) onset++
+    // The loudest 50 ms: where a whoosh "lands".
+    const win = RATE * 0.05; let best = 0, bestAt = 0, sum = 0
+    for (let i = 0; i < a.length; i++) { sum += a[i] * a[i]; if (i >= win) sum -= a[i - win] * a[i - win]; if (sum > best) { best = sum; bestAt = i - win / 2 } }
+    return (loaded[name] = { a, onset: onset / RATE, peakAt: bestAt / RATE })
+  }
+  try {
+    const out = new Float32Array(Math.ceil(RATE * seconds))
+    /** Puts a sound so that its onset, or its loudest point (`peak`), falls at `t`. */
+    const put = (name, t, gain, maxDur, peak = false, fade = 0.03) => {
+      const s = load(name)
+      const from = peak ? 0 : Math.round(Math.max(0, s.onset - 0.006) * RATE), at = Math.round((peak ? t - s.peakAt : t) * RATE)
+      const n = Math.min(s.a.length - from, Math.round(maxDur * RATE))
+      for (let i = 0; i < n; i++) { const j = at + i; if (j >= 0 && j < out.length) out[j] += s.a[from + i] * gain * Math.min(1, (n - i) / (fade * RATE)) }
+    }
+    let k = 0, c = 0, p = 0
+    for (const e of events) {
+      if (e.kind === 'key') put('key' + (1 + (k++ % 4)), e.t, 0.35, 0.22)
+      else if (e.kind === 'enter') put('key3', e.t, 0.75, 0.3)
+      else if (e.kind === 'click') put('key' + (2 + (c++ % 2) * 2), e.t, 0.4, 0.18)
+      else if (e.kind === 'pop') put('pop' + (1 + (p++ % 4)), e.t, 0.6, 0.5)
+      else if (e.kind === 'zoom') put('whoosh4', e.t, 0.35, 3, true)
+    }
+    const pcm = Buffer.alloc(out.length * 2)
+    for (let i = 0; i < out.length; i++) pcm.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(out[i] * 32767))), i * 2)
+    const h = Buffer.alloc(44)
+    h.write('RIFF', 0); h.writeUInt32LE(36 + pcm.length, 4); h.write('WAVEfmt ', 8); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22)
+    h.writeUInt32LE(RATE, 24); h.writeUInt32LE(RATE * 2, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(pcm.length, 40)
+    fs.writeFileSync(file, Buffer.concat([h, pcm]))
+    return true
+  } catch { return false }
+}
+
 /** Records the plan into `dir/out.mp4`: exactly `seconds` long, its first frame the narration's first moment. */
 async function record(job, payload, dir) {
   const plan = checkedPlan(payload)
@@ -434,11 +489,13 @@ async function record(job, payload, dir) {
     const start = clockStart(raw, markAt)
     const out = path.join(dir, 'out.mp4')
     // A recording that ends a moment early holds its last frame, so the file is never shorter than the voice.
-    execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-ss', start.toFixed(3), '-i', raw, '-vf',
+    // Its sounds as its own audio track (silence where nothing is done), which the render plays under the voice.
+    const sfx = path.join(dir, 'sfx.wav'), sounding = soundTrack(done.events, plan.seconds, sfx)
+    execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-ss', start.toFixed(3), '-i', raw, ...(sounding ? ['-i', sfx] : []), '-vf',
       `fps=${FPS},setpts=PTS-STARTPTS${zoomFilter(done.zooms, plan)},tpad=stop_mode=clone:stop_duration=3,format=yuv420p,setsar=1`,
-      '-t', plan.seconds.toFixed(3), '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-r', String(FPS), '-movflags', '+faststart', out], { stdio: 'ignore', timeout: 600000 })
+      '-t', plan.seconds.toFixed(3), ...(sounding ? ['-map', '0:v:0', '-map', '1:a:0', '-c:a', 'aac', '-b:a', '160k'] : ['-an']), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-r', String(FPS), '-movflags', '+faststart', out], { stdio: 'ignore', timeout: 600000 })
     fs.rmSync(raw, { force: true })
-    return { file: out, duration: plan.seconds, width: plan.width, height: plan.height, late: done.late, lateScene: done.lateScene }
+    return { file: out, duration: plan.seconds, width: plan.width, height: plan.height, late: done.late, lateScene: done.lateScene, sounds: sounding ? done.events.length : 0 }
   })
 }
 
@@ -534,4 +591,4 @@ function stop(job) {
   job.children.clear()
 }
 
-module.exports = { record, inspect, rehearse, pageOutline, stop, checkedPlan, allowedUrl, privateAddress, sameSite, zoomFilter, RecordError, MAX_SECONDS }
+module.exports = { soundTrack, record, inspect, rehearse, pageOutline, stop, checkedPlan, allowedUrl, privateAddress, sameSite, zoomFilter, RecordError, MAX_SECONDS }

@@ -254,9 +254,9 @@ describe("making a product demo", () => {
     expect(pendingMedia(stored)).toEqual([]);
     const recording = sqlite.prepare("SELECT kind,name,mime,duration,width,height,meta FROM media_assets WHERE id=?").get(stored.backdrop!.assetId!) as any;
     expect(recording).toEqual({ kind: "ai_clip", name: "Recording of tinytasks.app", mime: "video/mp4", duration: job.seconds, width: 1080, height: 1920, meta: '{"demo":true}' });
-    // The render: the recording once behind the whole voice (never started again), silent, with the subtitles.
+    // The render: the recording once behind the whole voice (never started again), its keys and clicks under the voice, with the subtitles.
     const compose = renderer.log.find((p) => p.operation === "compose");
-    expect(compose.segments).toEqual([{ kind: "video", input: 0, trim: 0, duration: expect.any(Number), audio: 0 }]);
+    expect(compose.segments).toEqual([{ kind: "video", input: 0, trim: 0, duration: expect.any(Number), audio: 0.5 }]);
     expect(compose.segments[0].duration).toBeLessThanOrEqual(job.seconds);
     expect(compose.voice).toEqual({ input: 1, start: 0, volume: 1 });
     expect(compose.ass).toContain("Dialogue:");
