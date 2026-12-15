@@ -18,11 +18,12 @@ import { filmSpec } from "../shared/film";
 import { heygenEnabled } from "./providers/heygen";
 import { siteAdModel } from "./ad";
 import { adSpec, oneShotOf, productSchema } from "../shared/ad";
+import { demoUrlSchema } from "../shared/demo";
 import { PEOPLE_PHOTOS_OPEN, PEOPLE_RULE, peopleSchema, takesPeople } from "../shared/people";
 import { type FilmVoices, castMember, episodeTitle, filmPlaces, filmShots, lipSyncSpec, NARRATOR, SHOT_MAX_WORDS, shotsSpec } from "../shared/drama";
 import { isAdmin } from "./auth";
 import { languageCodes, languageName, type LanguageCode } from "../shared/series";
-import { templateIds, templateOf, type Template, type TemplateId, type VideoKind } from "../shared/templates";
+import { isTest, templateIds, templateOf, type Template, type TemplateId, type VideoKind } from "../shared/templates";
 import { presenterLayouts, presenterQualities } from "../shared/presenter";
 import { draftPresenter } from "./avatars";
 import { captionStyles, type CaptionWord } from "../shared/captions";
@@ -248,7 +249,8 @@ const dramaRules = (d: NonNullable<WriteRequest["drama"]>) => [
   "summary: what happens in this episode in two or three English sentences, with how it ends, for the writer of the next episode.",
 ];
 /** How each video type is written, on top of the template's brief. */
-const kindRules: Record<Exclude<VideoKind, "script">, (r: WriteRequest) => string[]> = {
+// A product demo is never written here: its words and steps are the owner's (shared/demo.ts).
+const kindRules: Record<Exclude<VideoKind, "script" | "demo">, (r: WriteRequest) => string[]> = {
   story: () => [
     "Scene 1 is the hook and must stop the scroll in the first second (a surprising fact, a question, a bold claim). The last scene lands the point or the twist.",
     "headline: a punchy 3 to 7 word title for the first seconds of the video, in the narration's language (no emojis).",
@@ -308,7 +310,7 @@ export async function writeVideo(env: Env, r: WriteRequest): Promise<StoryConcep
     `Write the spoken text, the headline, the title, the caption and the hashtags in ${languageName(r.language)}. Picture descriptions, the subject, the places and the topic are always in English.`,
     `Length: about ${r.seconds} seconds of speech, about ${chars} characters in all, split into exactly ${count} scenes.`,
     `Each scene: \`text\`, ${film ? "one short spoken line" : "one or two short spoken sentences"}; \`picture\`, the picture that shows what is said, in 12 to 30 English words (subject, action, setting, composition), concrete and drawable, never text, captions or logos; \`keys\`, one or two key words copied exactly from the scene's text, the words a viewer should catch (they are coloured in the subtitles).`,
-    ...(r.drama ? dramaRules(r.drama) : kindRules[t.kind as Exclude<VideoKind, "script">](r)),
+    ...(r.drama ? dramaRules(r.drama) : kindRules[t.kind as Exclude<VideoKind, "script" | "demo">](r)),
     r.drama ? "subject: the cast as given in `subject` (data), unchanged: these are the people in the pictures."
       : t.kind === "ad" ? "The product is the only recurring thing in the pictures."
       : r.people ? "subject: an empty string (the people in the pictures are the ones in the owner's photos)."
@@ -581,6 +583,8 @@ const draftSchema = z.object({
    * whole video; any other narrated video can have one too, between its pictures unless `layout` says otherwise.
    */
   presenter: z.object({ avatarId: z.uuid(), quality: z.enum(presenterQualities).optional(), layout: z.enum(presenterLayouts).optional() }).optional(),
+  /** A product demo (shared/demo.ts): the address of the app it is recorded on; its narration is `script`. */
+  demo: z.object({ url: demoUrlSchema }).optional(),
 });
 export type DraftRequest = z.input<typeof draftSchema>;
 /**
@@ -592,6 +596,8 @@ export async function draftVideo(env: Env, userId: string, input: DraftRequest, 
   // Anyone can make a cinematic video; only an administrator (`admin`) chooses its clips' model, to compare them.
   const film = d.film && (admin ? d.film : { quality: d.film.quality });
   const t: Template = templateOf(d.template);
+  // A style still being tested is an administrator's.
+  if (isTest(d.template) && !admin) throw new HTTPException(403, { message: "This style is still being tested and isn't available yet." });
   // A presenter speaks the AI voice instead of the pictures: checked before anything is written.
   if (t.presenter && !d.presenter) throw new HTTPException(400, { message: "Choose a presenter first." });
   if (d.presenter && (t.kind === "ad" || t.kind === "backdrop" || film)) throw new HTTPException(400, { message: "A presenter can't be used in a product ad, over a background clip or in a cinematic video." });
@@ -617,6 +623,22 @@ export async function draftVideo(env: Env, userId: string, input: DraftRequest, 
   const style = d.style || t.style, voiceId = d.voiceId || (await offeredVoice(env, t.voice));
   const catalog = d.musicTrackId ? await chosenTrack(env, d.musicTrackId) : await musicCatalog(env, d.music === "auto" ? t.music : d.music);
   const backdropId = t.kind === "backdrop" ? await backdropFor(env, null) : null;
+  // A product demo (shared/demo.ts): the owner's own narration, split into scenes that each wait for their steps
+  // (written in the editor). Nothing is written by the model: it has never seen the app.
+  if (t.kind === "demo") {
+    if (!d.demo) throw new HTTPException(400, { message: "Give the address of your app first." });
+    const texts = scriptScenes(d.script);
+    if (!texts) throw new HTTPException(400, { message: "Write what the narrator says first." });
+    const track = d.musicTrackId || d.music !== "none" ? catalog[0] : null;
+    const demo = storySpec.safeParse({
+      format: "story", kind: "demo", language: d.language, narration: { kind: "voice", voiceId }, style, demo: { url: d.demo.url },
+      scenes: texts.map((text) => ({ text, steps: [] })), captions: d.captions ?? { enabled: true, style: "keyword" },
+      music: track ? { trackId: track.id, volume: 0.18 } : null,
+      title: plainText(d.title || texts[0], 100), caption: plainText(d.title || texts[0], 300),
+    });
+    if (!demo.success) throw new HTTPException(400, { message: "This demo couldn't be drafted. Check the address and the narration." });
+    return demo.data;
+  }
   let concept: StoryConcept | null;
   // The owner's own words: a script (text to video), or a storytime story they wrote under its title question.
   // An avatar video's words can be the owner's too: the presenter says them as they are.

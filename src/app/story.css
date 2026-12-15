@@ -110,3 +110,11 @@
 .opening:hover { border-color: var(--brand-line); }
 .opening[aria-pressed="true"] { border-color: var(--green); background: var(--brand-soft); }
 .opening .chip { flex: none; }
+
+/* A product demo's steps (src/app/demo-ui.tsx). */
+.demo-step { padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; }
+.demo-step .btn.icon { padding: 5px; border-radius: 8px; }
+.demo-steps .demo-by { flex: none; width: auto; }
+.demo-steps .demo-target { flex-wrap: wrap; }
+.demo-steps .demo-target .input { min-width: 140px; }
+.hint.bad { color: #ffaaad; }

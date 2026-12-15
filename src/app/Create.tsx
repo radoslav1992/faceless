@@ -14,6 +14,7 @@ import { AvatarFace, AvatarPicker } from "./presenter-ui";
 import { categories, isPresenter, isTemplate, isTest, seriesTemplates, templateIds, templates, type CategoryId, type TemplateId } from "../../shared/templates";
 import { presenterQualities, presenterQualityInfo, type Avatar, type PresenterQuality } from "../../shared/presenter";
 import { adCredits, adLengths, adModelNames, adModels, oneShotOf, PRODUCT_PHOTOS_MAX, type AdModel } from "../../shared/ad";
+import { demoUrlProblem } from "../../shared/demo";
 import { PEOPLE_PHOTOS_MAX, PEOPLE_PHOTOS_OPEN, takesPeople } from "../../shared/people";
 import { languages, type MusicMood } from "../../shared/series";
 import { specCredits, type StorySpec } from "../../shared/formats";
@@ -108,6 +109,8 @@ type Form = {
   film: boolean; filmQuality: ClipQuality; filmModel: ClipModel | "";
   /** A product ad (shared/ad.ts): the photos of the product (the owner's uploads) and what it is called. */
   photos: string[]; productName: string; adModel: AdModel;
+  /** A product demo (shared/demo.ts): the address of the app it is recorded on. */
+  appUrl: string;
   /** Photos of the people a greeting is for (shared/people.ts), and the owner's word that they may use them. */
   people: string[]; peopleConsent: boolean;
   /** An avatar video (shared/presenter.ts): who says it and how well animated, and whether the words are the owner's own. */
@@ -123,7 +126,7 @@ export function mashupParts(prompt: string): { animal: string; object: string } 
 const formFor = (id: TemplateId, prompt = ""): Form => {
   const t = templates[id];
   const mashup = t.kind === "mashup" ? mashupParts(prompt) : { animal: "", object: "" };
-  return { prompt, script: "", title: "", ...mashup, seconds: t.seconds, language: SITE.narration, voiceId: t.voice, style: t.style, music: t.music, musicTrackId: null, subject: "", sounds: true, film: false, filmQuality: "regular", filmModel: "", photos: [], productName: "", adModel: "minimax", people: [], peopleConsent: false, avatarId: "", presenterQuality: "regular", ownWords: false };
+  return { prompt, script: "", title: "", ...mashup, seconds: t.seconds, language: SITE.narration, voiceId: t.voice, style: t.style, music: t.music, musicTrackId: null, subject: "", sounds: true, film: false, filmQuality: "regular", filmModel: "", photos: [], productName: "", adModel: "minimax", appUrl: "", people: [], peopleConsent: false, avatarId: "", presenterQuality: "regular", ownWords: false };
 };
 
 /**
@@ -228,16 +231,18 @@ export function Create() {
   const spoken = avatarVideo && form.ownWords ? speechSeconds(form.script) : form.seconds;
   // Any video can be cinematic, except a story over one background clip (it has no scenes to film).
   const ad = t?.kind === "ad";
+  // A product demo (shared/demo.ts): the owner's app and narration; the steps are written in the draft.
+  const demo = t?.kind === "demo";
   // A model that films the whole ad in one shot (shared/ad.ts), and what that allows.
   // The model an ad is filmed with: the one chosen where there is a choice (administrators), else the site's.
   const offeredModels = adModels.filter((m) => !user?.adModels || user.adModels.includes(m));
   const adModel: AdModel = offeredModels.includes(form.adModel) ? form.adModel : offeredModels[0] ?? "minimax";
   const oneShot = ad ? oneShotOf(adModel) : undefined;
-  const canFilm = !!t && t.kind !== "backdrop" && !ad && !avatarVideo;
+  const canFilm = !!t && t.kind !== "backdrop" && !ad && !avatarVideo && !demo;
   // Photos of the people a greeting is for (shared/people.ts): a test, for administrators.
   const withPeople = !!template && takesPeople(template) && (PEOPLE_PHOTOS_OPEN || !!user?.admin);
   const cinematic = canFilm && form.film;
-  const ready = !!t && (avatarVideo ? !!avatar && (form.ownWords ? form.script.trim().length >= 20 : form.prompt.trim().length >= 2) : ad ? form.photos.length > 0 && form.prompt.trim().length >= 2 : t.kind === "script" ? form.script.trim().length >= 20 : t.kind === "mashup" ? true : t.kind === "backdrop" ? true : form.prompt.trim().length >= 2 || template === "random");
+  const ready = !!t && (demo ? !demoUrlProblem(form.appUrl) && form.script.trim().length >= 20 : avatarVideo ? !!avatar && (form.ownWords ? form.script.trim().length >= 20 : form.prompt.trim().length >= 2) : ad ? form.photos.length > 0 && form.prompt.trim().length >= 2 : t.kind === "script" ? form.script.trim().length >= 20 : t.kind === "mashup" ? true : t.kind === "backdrop" ? true : form.prompt.trim().length >= 2 || template === "random");
   const peopled = withPeople && form.people.length > 0;
   /** Reads the product's page: its photos join the ones chosen, its name and words fill what is still empty. */
   const readPage = async () => {
@@ -264,6 +269,7 @@ export function Create() {
         ...(form.musicTrackId && { musicTrackId: form.musicTrackId }),
         ...(cinematic && { film: { quality: form.filmQuality, ...(form.filmModel && { model: form.filmModel }) } }),
         ...(ad && { product: { assets: form.photos, name: form.productName, model: adModel } }),
+        ...(demo && { demo: { url: form.appUrl.trim() }, sounds: false }),
         ...(peopled && { people: { assets: form.people, consent: true } }),
       });
       setSpec(draft);
@@ -274,8 +280,8 @@ export function Create() {
       setWriting(false);
     }
   };
-  const cost = useMemo(() => (spec ? specCredits(spec, true) : ad ? adCredits(form.seconds, adModel) : avatarVideo ? videoCredits(spoken) + presenterCredits(spoken, presenterQuality) : videoCredits(form.seconds)),
-    [spec, form.seconds, adModel, ad, avatarVideo, spoken, presenterQuality]);
+  const cost = useMemo(() => (spec ? specCredits(spec, true) : demo ? videoCredits(speechSeconds(form.script)) : ad ? adCredits(form.seconds, adModel) : avatarVideo ? videoCredits(spoken) + presenterCredits(spoken, presenterQuality) : videoCredits(form.seconds)),
+    [spec, form.seconds, form.script, adModel, ad, demo, avatarVideo, spoken, presenterQuality]);
   const block = user ? creditBlock(user, cost) : null;
   const make = async () => {
     if (!spec) return;
@@ -306,10 +312,11 @@ export function Create() {
           <div>
             <button type="button" className="link" onClick={() => setSpec(null)}><ArrowLeft size={15} aria-hidden="true" /> Back to the brief</button>
             <h1 style={{ marginTop: 8 }}>{spec.title || t.name}{spec.film && <span className="chip" style={{ marginLeft: 10, verticalAlign: 6 }}>{spec.product ? "Product ad" : "Cinematic"}</span>}{oneShotOf(spec.product?.model) && <span className="chip" style={{ marginLeft: 10, verticalAlign: 6 }}>Product ad</span>}</h1>
-            <p>Edit anything below. Nothing is made or charged until you press Make video.{oneShotOf(spec.product?.model) ? " The whole ad is filmed in one shot from your photos, after its voice is recorded." : spec.product ? " Every scene is a shot filmed from your photos: the price counts each one." : spec.film ? " Every scene is an AI clip: the price counts each one." : ""}</p>
+            <p>Edit anything below. Nothing is made or charged until you press Make video.{spec.demo ? " Choose each scene and add what happens on the page while its words are said; your app is recorded when the video is made." : oneShotOf(spec.product?.model) ? " The whole ad is filmed in one shot from your photos, after its voice is recorded." : spec.product ? " Every scene is a shot filmed from your photos: the price counts each one." : spec.film ? " Every scene is an AI clip: the price counts each one." : ""}</p>
           </div>
           <div className="toolbar">
-            <button type="button" className="btn" disabled={writing} onClick={write}>{writing ? <span className="spinner" aria-hidden="true" /> : <Wand2 size={16} aria-hidden="true" />} Write again</button>
+            {/* A demo's draft holds the steps written in it: writing it again would lose them. */}
+            {!spec.demo && <button type="button" className="btn" disabled={writing} onClick={write}>{writing ? <span className="spinner" aria-hidden="true" /> : <Wand2 size={16} aria-hidden="true" />} Write again</button>}
             <button type="button" className="btn primary" disabled={making || !!block} onClick={make}>{making ? <span className="spinner" aria-hidden="true" /> : null} Make video · {creditsLabel(cost)}</button>
           </div>
         </div>
@@ -338,6 +345,19 @@ export function Create() {
               <textarea className="textarea" rows={9} maxLength={2400} value={form.script} placeholder={t.examples[0]} onChange={(e) => set({ script: e.target.value })} />
               <span className="hint">{form.script.length.toLocaleString(SITE.locale)} / 2,400 characters · every sentence or two becomes a scene.</span>
             </label>
+          )}
+          {demo && (
+            <>
+              <label className="field"><span>Address of your app</span>
+                <input className="input" type="url" inputMode="url" maxLength={500} value={form.appUrl} translate="no" placeholder="https://your-app.com/demo" onChange={(e) => set({ appUrl: e.target.value })} />
+                {form.appUrl.trim() && demoUrlProblem(form.appUrl) ? <span className="hint bad">{demoUrlProblem(form.appUrl)}</span>
+                  : <span className="hint">The page the recording starts on: public, with no sign-in, on a site of your own. It is recorded at a phone's width.</span>}
+              </label>
+              <label className="field"><span>What the narrator says</span>
+                <textarea className="textarea" rows={9} maxLength={2400} value={form.script} placeholder={t.examples[0]} onChange={(e) => set({ script: e.target.value })} />
+                <span className="hint">{`${form.script.length.toLocaleString(SITE.locale)} / 2,400 characters · about ${speechSeconds(form.script)} seconds. Say what the viewer sees: every sentence or two becomes a scene, and you add its steps in the draft.`}</span>
+              </label>
+            </>
           )}
           {ad && (
             <>
@@ -439,7 +459,7 @@ export function Create() {
               )}
             </>
           )}
-          {t.kind !== "script" && t.kind !== "backdrop" && !(avatarVideo && form.ownWords) && (
+          {t.kind !== "script" && t.kind !== "backdrop" && !demo && !(avatarVideo && form.ownWords) && (
             <label className="field"><span>Length</span>
               <div className="seg" role="group" aria-label="Length">
                 {(ad ? adLengths.filter((n) => !oneShot || n <= oneShot.max) : lengths).map((n) => <button key={n} type="button" aria-pressed={form.seconds === n} onClick={() => set({ seconds: n })}>{n < 60 ? `${n} s` : n === 60 ? "1 min" : "1½ min"}</button>)}
@@ -460,7 +480,7 @@ export function Create() {
           </div>
           <MusicChoice label="Music" mood={form.music} trackId={form.musicTrackId} onChange={({ mood, trackId }) => set({ music: mood, musicTrackId: trackId })}
             moodName={(m) => (m === "auto" ? "Pick one that fits" : m === "none" ? "No music" : m[0].toUpperCase() + m.slice(1))} />
-          {!ad && !avatarVideo && <div className="field">
+          {!ad && !avatarVideo && !demo && <div className="field">
             <span className="row" style={{ gap: 10 }}>
               <Switch checked={form.sounds} onChange={(sounds) => set({ sounds })} label="Sound effects" />
               <span>Sound effects</span>
@@ -498,7 +518,7 @@ export function Create() {
               )}
             </div>
           )}
-          {t.kind !== "backdrop" && !ad && !avatarVideo && (
+          {t.kind !== "backdrop" && !ad && !avatarVideo && !demo && (
             <label className="field"><span>Main character <span className="muted small">(optional)</span></span>
               <input className="input" maxLength={300} value={form.subject} placeholder="A curious orange fox with a blue scarf" onChange={(e) => set({ subject: e.target.value })} />
               <span className="hint">Drawn the same way in every picture.</span>
@@ -506,7 +526,12 @@ export function Create() {
           )}
         </div>
         <div className="card stack">
-          {ad ? (
+          {demo ? (
+            <p className="muted small">
+              A product demo records your web app in a real browser while your narration is said: clicks, typing, highlights and zooms happen when their words do, with subtitles and music over it. In the draft you add
+              the steps scene by scene. The video costs what its length does; the recording is free, also when you change the steps and make it again. Nothing posts until you post it.
+            </p>
+          ) : ad ? (
             <p className="muted small">{oneShot
               ? "The whole ad is filmed in one shot from your photos, with its own sound, as long as its voiceover. A voiceover in the voice you chose, subtitles and music go over it. You can change every line and shot in the draft."
               : "Each shot is drawn with your photos, so it shows your product in the shot's setting, then filmed for a few seconds with its own sound. A voiceover in the voice you chose, subtitles and music go over the shots. You can change every line and shot in the draft."}</p>
@@ -530,7 +555,7 @@ export function Create() {
             {writing ? <><span className="spinner" aria-hidden="true" /> Writing your draft…</> : <><Wand2 size={18} aria-hidden="true" /> Write the draft (free)</>}
           </button>
           {ready && peopled && !form.peopleConsent && <p className="hint center">Confirm that you have these people's permission first.</p>}
-          {!ready && <p className="hint center">{avatarVideo ? (!avatar ? "Choose a presenter first." : form.ownWords ? "Write at least a sentence or two." : "Say what it is about first.") : ad ? (form.photos.length ? "Say what the product is first." : "Add a photo of the product first.") : t.kind === "script" ? "Paste at least a sentence or two." : "Give it a topic first."}</p>}
+          {!ready && <p className="hint center">{demo ? "Give your app's address and at least a sentence or two of narration." : avatarVideo ? (!avatar ? "Choose a presenter first." : form.ownWords ? "Write at least a sentence or two." : "Say what it is about first.") : ad ? (form.photos.length ? "Say what the product is first." : "Add a photo of the product first.") : t.kind === "script" ? "Paste at least a sentence or two." : "Give it a topic first."}</p>}
           <CreditBlockNotice block={block} />
         </div>
       </div>

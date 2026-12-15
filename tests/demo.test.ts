@@ -1,0 +1,302 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createRequire } from "node:module";
+import worker from "../server/index";
+import { ContentGeneration } from "../server/content-workflow";
+import { call, signedIn, subscribe, testEnv } from "./helpers";
+import { demoKey, demoRecorded, pendingMedia, specCredits, specSchema, translatable, type StorySpec } from "../shared/formats";
+import { DEMO_MAX_STEPS, demoPageOnSite, demoStepPayload, demoStepProblem, demoStepsSeconds, demoUrlProblem, type DemoStep } from "../shared/demo";
+import { mergeScenes, splitScene } from "../shared/story";
+import { videoCredits, voiceCredits } from "../shared/credits";
+import { apiTemplateIds, isTest, openTemplateIds, seriesTemplates } from "../shared/templates";
+import { ALIGNMENT_URL } from "../server/providers/elevenlabs";
+
+// Product demos (shared/demo.ts): a web app recorded while its narration is said. The spec's rules and price, what
+// the recorder accepts (recorder/record.cjs), and the run: the voice, then the recording on the voice's clock, kept
+// as the video's background clip, then the usual render.
+
+afterEach(() => vi.unstubAllGlobals());
+const recorder = createRequire(import.meta.url)("../recorder/record.cjs");
+const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const r3 = (n: number) => Math.round(n * 1000) / 1000;
+const APP = "https://tinytasks.app/demo";
+const said: [string, number, number][] = [
+  ["Here is how to add your first task in Tiny Tasks.", 0.2, 3.0],
+  ["Tap the box and type what needs doing, then press Add task.", 3.4, 7.6],
+  ["It is on your list, and one tap marks it done.", 8.0, 11.2],
+];
+const DURATION = 12;
+const words = said.flatMap(([text, start, end]) => {
+  const parts = text.split(" "), step = (end - start) / parts.length;
+  return parts.map((w, i) => ({ text: w, start: r3(start + i * step), end: r3(start + (i + 1) * step - 0.02) }));
+});
+const steps: DemoStep[][] = [
+  [{ do: "highlight", target: { by: "text", value: "Tiny Tasks" }, seconds: 1.6 }],
+  [{ do: "type", target: { by: "text", value: "What needs doing?" }, text: "Call the plumber", enter: false }, { do: "click", target: { by: "text", value: "Add task" } }],
+  [{ do: "zoom", target: { by: "css", value: "#list li:last-child" }, scale: 1.6 }, { do: "zoom", target: { by: "text", value: "" }, scale: 1.6 }],
+];
+const demo = (extra: Record<string, unknown> = {}) => specSchema.parse({
+  format: "story", kind: "demo", narration: { kind: "voice", voiceId: "george" }, demo: { url: APP }, scenes: said.map(([text], n) => ({ text, steps: steps[n] })), ...extra,
+}) as StorySpec;
+
+describe("a product demo's spec", () => {
+  it("is a test style: not on the public pages, a series' or the API's", () => {
+    expect(isTest("demo")).toBe(true);
+    for (const list of [openTemplateIds, seriesTemplates, apiTemplateIds]) expect(list).not.toContain("demo");
+  });
+
+  it("records only a public https site, by its name, and opens only pages of that site", () => {
+    expect([APP, "https://www.example.org", "https://app.my-saas.io/try?demo=1"].map(demoUrlProblem)).toEqual([null, null, null]);
+    for (const bad of ["tinytasks.app", "http://tinytasks.app", "https://localhost/x", "https://10.0.0.5/", "https://[::1]/", "https://user:pw@tinytasks.app/", "https://tinytasks.app:8443/", "https://intranet/", "https://box.internal/", "https://printer.local/"])
+      expect(demoUrlProblem(bad), bad).not.toBeNull();
+    expect(["/pricing", "pricing?x=1", "https://tinytasks.app/a", "https://www.tinytasks.app/a", "https://app.tinytasks.app/a"].map((p) => demoPageOnSite(p, APP))).toEqual([true, true, true, true, true]);
+    expect(["https://evil.example.org/", "http://tinytasks.app/a", "https://nottinytasks.app/", "javascript:alert(1)", "https://tinytasks.app.evil.io/"].map((p) => demoPageOnSite(p, APP))).toEqual([false, false, false, false, false]);
+  });
+
+  it("is its kind and its app together, and shows the recording alone", () => {
+    expect(specSchema.safeParse({ ...demo(), demo: undefined }).success).toBe(false);
+    expect(specSchema.safeParse({ ...demo(), kind: "story" }).success).toBe(false);
+    expect(specSchema.safeParse({ ...demo(), presenter: { avatarId: id(9) } }).success).toBe(false);
+    expect(specSchema.safeParse({ ...demo(), backdrop: { libraryId: id(4) } }).success).toBe(false);
+    expect(specSchema.safeParse({ ...demo(), demo: { url: "http://tinytasks.app" } }).success).toBe(false);
+    // Its scenes need no picture description; a scene carries at most DEMO_MAX_STEPS steps.
+    expect(demo().scenes.every((s) => s.description === "")).toBe(true);
+    const many = Array.from({ length: DEMO_MAX_STEPS + 1 }, () => ({ do: "wait", seconds: 1 }));
+    expect(specSchema.safeParse({ ...demo(), scenes: [{ text: "Too many.", steps: many }] }).success).toBe(false);
+    expect(specSchema.safeParse({ ...demo(), scenes: [{ text: "Not a step.", steps: [{ do: "eval", code: "x" }] }] }).success).toBe(false);
+  });
+
+  it("costs its length; the recording is free and made again when words or steps change", () => {
+    const fresh = demo();
+    const pending = pendingMedia(fresh);
+    expect(pending).toEqual([{ kind: "clip", prompt: `Recording of ${APP}`, path: [], key: "backdrop", demo: demoKey(fresh), credits: 0 }]);
+    expect(specCredits(fresh, true, DURATION)).toBe(videoCredits(DURATION));
+    // Made: the voice and the recording are the video's own.
+    const made: StorySpec = { ...fresh, backdrop: { assetId: id(7) }, demo: { url: APP, recorded: demoKey(fresh) }, generated: undefined };
+    expect(demoRecorded(made)).toBe(true);
+    expect(pendingMedia(made)).toEqual([]);
+    // Another step, other words or another page: a new recording, at no charge beyond the new voice.
+    const stepped = { ...made, scenes: made.scenes.map((s, i) => (i ? s : { ...s, steps: [] })) };
+    expect([demoRecorded(stepped), pendingMedia(stepped).length, pendingMedia(stepped)[0].credits]).toEqual([false, 1, 0]);
+    const reworded = { ...made, scenes: made.scenes.map((s, i) => (i ? s : { ...s, text: "A new first line for the demo." })) };
+    expect(demoRecorded(reworded)).toBe(false);
+    expect(specCredits(reworded, false, undefined, made)).toBe(voiceCredits(reworded.scenes.map((s) => s.text).join(" ")));
+    expect(demoRecorded({ ...made, demo: { ...made.demo!, url: "https://tinytasks.app/other" } })).toBe(false);
+    // "Record again" forgets what the recording was made from.
+    expect(pendingMedia({ ...made, demo: { url: APP } }).length).toBe(1);
+    expect(translatable(made)).toContain("can't be translated");
+  });
+
+  it("keeps a scene's steps with its first words when it is split, and joins them when scenes merge", () => {
+    const scenes = demo().scenes;
+    const split = splitScene(scenes, 1, 4);
+    expect(split.map((s) => s.steps?.length)).toEqual([1, 2, 0, 2]);
+    expect(mergeScenes(scenes, 0)[0].steps).toEqual([...scenes[0].steps!, ...scenes[1].steps!]);
+  });
+
+  it("says what a step lacks and how long steps take", () => {
+    expect(demoStepProblem({ do: "click", target: { by: "text", value: "" } }, APP)).toContain("points at");
+    expect(demoStepProblem({ do: "goto", url: "https://elsewhere.example.org/" }, APP)).toContain("same site");
+    expect(demoStepProblem({ do: "zoom", target: { by: "text", value: "" }, scale: 1.6 }, APP)).toBeNull();
+    expect(steps.flat().map((s) => demoStepProblem(s, APP))).toEqual([null, null, null, null, null]);
+    expect(demoStepsSeconds(steps[1])).toBeCloseTo(1 + 16 * 0.065 + 0.8, 5);
+    // A target left empty (zoom out) is no target for the recorder.
+    expect(demoStepPayload(steps[2][1])).toEqual({ do: "zoom", scale: 1.6 });
+  });
+});
+
+describe("the recorder's own checks", () => {
+  const plan = (extra: Record<string, unknown> = {}) => ({ id: id(1), operation: "record", url: APP, width: 1080, height: 1920, scale: 2, seconds: 12.3, scenes: steps.map((s, n) => ({ at: n * 4, steps: s.map(demoStepPayload) })), ...extra });
+
+  it("accepts what the Worker sends and refuses anything out of bounds before a browser starts", () => {
+    const checked = recorder.checkedPlan(plan());
+    expect([checked.url, checked.width, checked.height, checked.scale, checked.seconds, checked.scenes.length]).toEqual([APP, 1080, 1920, 2, 12.3, 3]);
+    expect(checked.scenes[2].steps).toEqual([{ do: "zoom", target: { by: "css", value: "#list li:last-child" }, scale: 1.6 }, { do: "zoom", target: null, scale: 1.6 }]);
+    for (const bad of [
+      { url: "http://tinytasks.app/" }, { url: "file:///etc/passwd" }, { width: 4000 }, { seconds: 999 }, { scenes: [] },
+      { scenes: [{ at: 5, steps: [] }, { at: 1, steps: [] }] },
+      { scenes: [{ at: 0, steps: [{ do: "evaluate", script: "fetch('/')" }] }] },
+      { scenes: [{ at: 0, steps: Array.from({ length: 13 }, () => ({ do: "wait", seconds: 1 })) }] },
+      { scenes: [{ at: 0, steps: [{ do: "click", target: { by: "xpath", value: "//a" } }] }] },
+    ]) expect(() => recorder.checkedPlan(plan(bad)), JSON.stringify(bad)).toThrow("DEMO_INVALID");
+  });
+
+  it("loads only public https addresses and keeps the page on its own site", async () => {
+    expect(["10.1.2.3", "127.0.0.1", "169.254.169.254", "172.20.0.1", "192.168.1.1", "100.64.0.1", "::1", "fd00::1", "fe80::1", "::ffff:10.0.0.1"].map(recorder.privateAddress)).toEqual(Array(10).fill(true));
+    expect(["93.184.216.34", "8.8.8.8", "2606:4700::1111"].map(recorder.privateAddress)).toEqual([false, false, false]);
+    for (const bad of ["http://tinytasks.app/", "https://127.0.0.1/", "https://localhost/", "https://[::1]/", "https://db.internal/", "https://a:b@tinytasks.app/", "https://tinytasks.app:8080/", "ftp://tinytasks.app/", "file:///etc/passwd"])
+      expect(await recorder.allowedUrl(bad), bad).toBe(false);
+    expect([recorder.sameSite("www.tinytasks.app", "tinytasks.app"), recorder.sameSite("app.tinytasks.app", "tinytasks.app"), recorder.sameSite("tinytasks.app.evil.io", "tinytasks.app"), recorder.sameSite("accounts.google.com", "tinytasks.app")])
+      .toEqual([true, true, false, false]);
+  });
+
+  it("turns zoom steps into one eased camera move for the edit", () => {
+    expect(recorder.zoomFilter([], { width: 1080, height: 1920 })).toBe("");
+    const filter = recorder.zoomFilter([{ t: 6.5, z: 1.6, cx: 540, cy: 284 }, { t: 8.4, z: 1 }], { width: 1080, height: 1920 });
+    expect(filter).toContain("zoompan=z='1.000+0.600*");
+    expect(filter).toContain("-0.600*");
+    expect(filter).toContain("(on/30)-6.500");
+    expect(filter).toContain(":d=1:s=1080x1920:fps=30");
+  });
+});
+
+/** ElevenLabs character timings of the script, saying `said`. */
+function alignment() {
+  const characters: string[] = [], starts: number[] = [], ends: number[] = [];
+  said.forEach(([text, start, end], i) => {
+    if (i) { characters.push(" "); starts.push(start - 0.1); ends.push(start); }
+    const step = (end - start) / text.length;
+    [...text].forEach((ch, k) => { characters.push(ch); starts.push(start + k * step); ends.push(start + (k + 1) * step); });
+  });
+  return { characters, character_start_times_seconds: starts, character_end_times_seconds: ends };
+}
+function providers() {
+  const calls: string[] = [];
+  vi.stubGlobal("fetch", async (input: any) => {
+    const url = String(input?.url ?? input);
+    calls.push(url);
+    if (url === ALIGNMENT_URL) return Response.json({ words: words.map((w) => ({ ...w, loss: 0.1 })), characters: [], loss: 0.1 });
+    if (url.includes("api.elevenlabs.io")) return Response.json({ audio_base64: Buffer.from(new Uint8Array(DURATION * 48000)).toString("base64"), alignment: alignment() });
+    throw new Error("unexpected " + url);
+  });
+  return calls;
+}
+/** A fake container: accepts jobs, answers `status` for them, serves a small file. */
+function container(status: (job: any) => Record<string, unknown>) {
+  const log: any[] = [], jobs = new Map<string, any>(), released: string[] = [];
+  return {
+    log, released,
+    idFromName: (n: string) => n,
+    get: () => ({
+      fetch: async (url: string, init: any = {}) => {
+        const path = new URL(url).pathname.split("/").filter(Boolean);
+        if (init.method === "POST") { const p = JSON.parse(init.body); log.push(p); jobs.set(p.id, p); return Response.json({ status: "running" }, { status: 202 }); }
+        if (init.method === "DELETE") { released.push(path[1]); return Response.json({}); }
+        const job = jobs.get(path[1]);
+        if (!job) return new Response("{}", { status: 404 });
+        if (path[2] === "file") return new Response(new Uint8Array(path[3] === "0" ? 4000 : 300).fill(7));
+        return Response.json(status(job));
+      },
+    }),
+  };
+}
+const step = { do: async (_name: string, a: any, b?: any) => (b ?? a)(), sleep: async () => {} };
+async function setup(recording: (job: any) => Record<string, unknown> = (job) => ({ status: "completed", duration: job.seconds, files: 1, meta: { late: 0, lateScene: -1 } }), overrides: Record<string, unknown> = {}) {
+  const renderer = container(() => ({ status: "completed", duration: DURATION, files: 2 })), demos = container(recording);
+  const { env, sqlite } = testEnv({ MEDIA_ENABLED: "true", ELEVENLABS_API_KEY: "el", MEDIA_RENDERER: renderer, DEMO_RECORDER: demos, ...overrides });
+  const admin = signedIn(sqlite, "admin@example.com"), user = signedIn(sqlite);
+  for (const u of [admin, user]) { subscribe(sqlite, u.id, "starter"); await call(worker, env, "GET", "/api/auth/me", undefined, u.cookie); }
+  const as = (who: { cookie: string }) => (method: string, path: string, body?: unknown) => call(worker, env, method, path, body, who.cookie);
+  const run = async () => { for (const c of env.CONTENT.created.splice(0)) await new ContentGeneration({} as any, env).run({ payload: c.params } as any, step as any); };
+  const video = (vid: string) => sqlite.prepare("SELECT spec,render_status,render_error,duration FROM videos WHERE id=?").get(vid) as any;
+  const used = (userId: string) => (sqlite.prepare("SELECT used FROM usage_windows WHERE id LIKE ?").get(`${userId}:sub_%`) as any).used as number;
+  return { env, sqlite, admin: as(admin), user: as(user), adminId: admin.id, run, video, used, renderer, demos };
+}
+const script = said.map(([text]) => text).join(" ");
+/** The draft with its steps written in, as the editor sends it. */
+const withSteps = (spec: StorySpec): StorySpec => ({ ...spec, scenes: spec.scenes.map((s, n) => ({ ...s, steps: steps[n] ?? [] })) });
+
+describe("making a product demo", () => {
+  it("is drafted from the owner's narration, for administrators only", async () => {
+    const { admin, user } = await setup();
+    const refused = await user("POST", "/api/story/draft", { template: "demo", script, demo: { url: APP } });
+    expect([refused.status, refused.data.error]).toEqual([403, expect.stringContaining("being tested")]);
+    expect((await admin("POST", "/api/story/draft", { template: "demo", script })).status).toBe(400);
+    expect((await admin("POST", "/api/story/draft", { template: "demo", script, demo: { url: "http://10.0.0.1/" } })).status).toBe(400);
+    const drafted = await admin("POST", "/api/story/draft", { template: "demo", script, demo: { url: APP }, title: "Add a task in Tiny Tasks" });
+    expect(drafted.status).toBe(200);
+    const spec = drafted.data.spec as StorySpec;
+    expect([spec.kind, spec.demo, spec.title, spec.backdrop, spec.scenes.map((s) => s.steps)]).toEqual(["demo", { url: APP }, "Add a task in Tiny Tasks", null, spec.scenes.map(() => [])]);
+    expect(spec.scenes.map((s) => s.text).join(" ")).toBe(script);
+    // Someone who is not an administrator can't make one, whatever they send; nor can anyone with a step left unfinished.
+    expect((await user("POST", "/api/videos", { spec: withSteps(spec), idempotencyKey: id(31) })).status).toBe(403);
+    const unfinished = { ...spec, scenes: spec.scenes.map((s, n) => (n ? s : { ...s, steps: [{ do: "click", target: { by: "text", value: "" } }] })) };
+    const said400 = await admin("POST", "/api/videos", { spec: unfinished, idempotencyKey: id(32) });
+    expect([said400.status, said400.data.error]).toEqual([400, expect.stringContaining("Scene 1, step 1")]);
+  });
+
+  it("needs the site's recorder", async () => {
+    const { admin } = await setup(undefined, { DEMO_RECORDER: undefined });
+    const made = await admin("POST", "/api/videos", { spec: withSteps(demo()), idempotencyKey: id(33) });
+    expect([made.status, made.data.error]).toEqual([503, expect.stringContaining("isn't set up")]);
+  });
+
+  it("records the app on the voice's clock after the voice, keeps the recording as the background clip and renders it", async () => {
+    const { admin, adminId, run, video, used, renderer, demos, sqlite } = await setup();
+    const calls = providers();
+    const spec = withSteps((await admin("POST", "/api/story/draft", { template: "demo", script, demo: { url: APP } })).data.spec);
+    const made = await admin("POST", "/api/videos", { spec, idempotencyKey: id(34) });
+    expect(made.status).toBe(201);
+    expect(used(adminId)).toBe(videoCredits(Math.ceil(script.length / 15)));
+    await run();
+    // One voice, no pictures; then one recording, asked for the video's length and each scene's steps at its second.
+    expect(calls.filter((u) => u.includes("fal")).length).toBe(0);
+    expect(demos.log.length).toBe(1);
+    const job = demos.log[0];
+    expect([job.operation, job.url, job.width, job.height, job.scale]).toEqual(["record", APP, 1080, 1920, 2]);
+    expect(job.seconds).toBeGreaterThan(DURATION);
+    expect(job.seconds).toBeLessThan(DURATION + 1);
+    expect(job.scenes.length).toBe(spec.scenes.length);
+    expect(job.scenes[0].at).toBe(0);
+    for (let n = 1; n < job.scenes.length; n++) expect(job.scenes[n].at).toBeGreaterThan(job.scenes[n - 1].at);
+    // Each scene starts in the pause before its first word.
+    expect(job.scenes[1].at).toBeGreaterThan(3.0);
+    expect(job.scenes[1].at).toBeLessThan(3.4);
+    expect(job.scenes.map((s: any) => s.steps.map((x: any) => x.do))).toEqual([["highlight"], ["type", "click"], ["zoom", "zoom"]]);
+    expect(job.scenes[2].steps[1]).toEqual({ do: "zoom", scale: 1.6 });
+    // Nothing of the site's goes to the recorder: the job is the page and the steps.
+    expect(Object.keys(job).sort()).toEqual(["height", "id", "operation", "scale", "scenes", "seconds", "url", "width"]);
+    expect(demos.released).toEqual([job.id]);
+
+    const v = video(made.data.id), stored = JSON.parse(v.spec) as StorySpec;
+    expect([v.render_status, v.render_error]).toEqual(["ready", null]);
+    expect(demoRecorded(stored)).toBe(true);
+    expect(pendingMedia(stored)).toEqual([]);
+    const recording = sqlite.prepare("SELECT kind,name,mime,duration,width,height,meta FROM media_assets WHERE id=?").get(stored.backdrop!.assetId!) as any;
+    expect(recording).toEqual({ kind: "ai_clip", name: "Recording of tinytasks.app", mime: "video/mp4", duration: job.seconds, width: 1080, height: 1920, meta: '{"demo":true}' });
+    // The render: the recording once behind the whole voice (never started again), silent, with the subtitles.
+    const compose = renderer.log.find((p) => p.operation === "compose");
+    expect(compose.segments).toEqual([{ kind: "video", input: 0, trim: 0, duration: expect.any(Number), audio: 0 }]);
+    expect(compose.segments[0].duration).toBeLessThanOrEqual(job.seconds);
+    expect(compose.voice).toEqual({ input: 1, start: 0, volume: 1 });
+    expect(compose.ass).toContain("Dialogue:");
+    // AI-made by its voice alone.
+    expect(compose.synthetic).toBe(true);
+
+    // A changed step records the app again and renders, for free; the old recording goes.
+    const edited = { ...stored, scenes: stored.scenes.map((s, n) => (n ? s : { ...s, steps: [] })) };
+    const before = used(adminId);
+    const saved = await admin("PUT", `/api/videos/${made.data.id}`, { spec: edited, idempotencyKey: id(35) });
+    expect([saved.status, saved.data.rendering, saved.data.credits]).toEqual([200, true, 0]);
+    await run();
+    expect(used(adminId)).toBe(before);
+    expect(demos.log.length).toBe(2);
+    expect(demos.log[1].scenes[0].steps).toEqual([]);
+    const again = JSON.parse(video(made.data.id).spec) as StorySpec;
+    expect([video(made.data.id).render_status, demoRecorded(again), again.backdrop!.assetId !== stored.backdrop!.assetId]).toEqual(["ready", true, true]);
+    expect(sqlite.prepare("SELECT 1 FROM media_assets WHERE id=?").get(stored.backdrop!.assetId!)).toBeUndefined();
+    // The voice was not recorded again: its words did not change.
+    expect(calls.filter((u) => u.includes("api.elevenlabs.io") && u !== ALIGNMENT_URL).length).toBe(1);
+  });
+
+  it("fails with where it stopped, refunded, when a step finds nothing", async () => {
+    const { admin, adminId, run, video, used, renderer, demos } = await setup(() => ({ status: "failed", error: "DEMO_STEP", meta: { scene: 1, step: 1 } }));
+    providers();
+    const made = await admin("POST", "/api/videos", { spec: withSteps(demo()), idempotencyKey: id(36) });
+    expect(used(adminId)).toBeGreaterThan(0);
+    await run();
+    const v = video(made.data.id);
+    expect(v.render_status).toBe("failed");
+    expect(v.render_error).toBe("A step of the recording couldn't find what it points at on the page. It stopped at scene 2, step 2 (click). Your credits were refunded.");
+    expect(used(adminId)).toBe(0);
+    expect(renderer.log.length).toBe(0);
+    expect(demos.released.length).toBe(1);
+  });
+
+  it("refuses a recording whose steps ran well over their words", async () => {
+    const { admin, run, video } = await setup((job) => ({ status: "completed", duration: job.seconds, files: 1, meta: { late: 4200, lateScene: 1 } }));
+    providers();
+    const made = await admin("POST", "/api/videos", { spec: withSteps(demo()), idempotencyKey: id(37) });
+    await run();
+    expect(video(made.data.id).render_error).toContain("The steps of scene 2 ran 4.2 seconds over");
+  });
+});

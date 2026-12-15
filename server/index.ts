@@ -37,6 +37,7 @@ import { graphicIcons } from "./graphic-icons";
 export { ContentGeneration } from "./content-workflow";
 export { Publication } from "./publish-workflow";
 export { MediaRenderer } from "./renderer";
+export { DemoRecorder } from "./recorder";
 
 const app = new Hono<App>();
 /** The API and the MCP server: called by scripts and AI assistants, never documents of ours. */

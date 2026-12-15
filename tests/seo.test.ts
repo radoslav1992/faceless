@@ -30,13 +30,16 @@ describe("public pages for crawlers", () => {
   }, 60_000);
 
   it("shows every style on the public pages; a product ad is not a series' or the API's", () => {
-    // No style is being tested now: all of them, the product ad too, are on the public pages with their categories.
-    expect(templateIds.filter(isTest)).toEqual([]);
+    // One style is being tested, for administrators: the product demo (shared/demo.ts). Every other one, the product
+    // ad too, is on the public pages with its category.
+    expect(templateIds.filter(isTest)).toEqual(["demo"]);
     // An avatar video is offered where a site has presenters, which the public pages can't know: it is not on them,
     // nor a series' or the API's.
-    expect(openTemplateIds).toEqual(templateIds.filter((id) => id !== "avatar"));
+    expect(openTemplateIds).toEqual(templateIds.filter((id) => id !== "avatar" && id !== "demo"));
     for (const list of [seriesTemplates, apiTemplateIds, tools.map((t) => t.id)]) expect(list).not.toContain("avatar");
-    expect(openCategories).toEqual(categories.filter((c) => c.id !== "presenter"));
+    expect(openCategories).toEqual(categories.filter((c) => c.id !== "presenter" && c.id !== "demos"));
+    // A demo needs its steps, which a series and the API do not take; it has no tool page.
+    for (const list of [seriesTemplates, apiTemplateIds, tools.map((t) => t.id)]) expect(list).not.toContain("demo");
     expect(openCategories.map((c) => c.id)).toContain("ads");
     // An ad needs its product's photos, which a series and the API do not take; it has no tool page.
     for (const list of [seriesTemplates, apiTemplateIds, tools.map((t) => t.id)]) expect(list).not.toContain("ad");

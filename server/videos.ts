@@ -15,7 +15,9 @@ import { heygenEnabled } from "./providers/heygen";
 import { adModelsFor } from "./ad";
 import { PEOPLE_PHOTOS_OPEN } from "../shared/people";
 import {
-  isFilm, isHighlight, paidMoment, playedSounds, presenterNeeded, referencedAssets, referencedLibrary, specCredits, specHook, specSchema, visualPart, type HighlightSpec, type Spec, type StorySpec, freeRedos } from "../shared/formats";
+  isFilm, isHighlight, paidMoment, playedSounds, presenterNeeded, referencedAssets, referencedLibrary, specCredits, specHook, specSchema, visualPart, type HighlightSpec, type Spec, type StorySpec, freeRedos, demoRecorded } from "../shared/formats";
+import { demoStepProblem } from "../shared/demo";
+import { recorderEnabled } from "./recorder";
 import { storyScript, STORY_MAX_CHARS, STORY_MAX_SECONDS } from "../shared/story";
 import { creditsLabel } from "../shared/credits";
 import { OFFERED } from "./sounds";
@@ -161,6 +163,17 @@ function checkFilm(env: Env, user: DbUser, spec: Spec, before?: Spec) {
   if (spec.product && !adModelsFor(env, isAdmin(env, user)).includes(spec.product.model) && spec.product.model !== kept)
     throw new HTTPException(403, { message: "This video model isn't available." });
   if (shots && !isFilm(spec)) throw new HTTPException(400, { message: "A film's shots speak for themselves: remove the background clip, the presenter or your recording." });
+  // A product demo (shared/demo.ts) is a test: an administrator's, where the site has a recorder, with every step
+  // complete before anything is paid.
+  if (spec.demo) {
+    if (!isAdmin(env, user)) throw new HTTPException(403, { message: "Product demos are still being tested and aren't available yet." });
+    if (!demoRecorded(spec) && !recorderEnabled(env)) throw new HTTPException(503, { message: "Recording an app isn't set up on this site yet." });
+    for (const [i, scene] of spec.scenes.entries())
+      for (const [k, step] of (scene.steps ?? []).entries()) {
+        const problem = demoStepProblem(step, spec.demo.url);
+        if (problem) throw new HTTPException(400, { message: `Scene ${i + 1}, step ${k + 1}: ${problem}` });
+      }
+  }
 }
 export async function createVideo(
   env: Env, user: DbUser, spec: Spec, a: Allowance, key: string,

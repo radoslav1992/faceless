@@ -32,6 +32,8 @@ import {
 import { PRESENTER_ENGINES } from "../shared/presenter";
 import { CLIP_SECONDS, type ClipModel } from "../shared/credits";
 import { oneShotSeconds, type AdModel } from "../shared/ad";
+import { DEMO_FRAME, DEMO_LATE_SECONDS, demoStepNames, demoStepPayload } from "../shared/demo";
+import { recordFailures, recordingFile, recordingStatus, releaseRecording, submitRecording, type RecordPayload } from "./recorder";
 import { trackSchema, type Track } from "../shared/track";
 import { FPS, narrationKey, narrationVoice, placeKey, storyScript, storySegments, storyTiming, textWords, voiceRuns, voicedScript } from "../shared/story";
 import { LIP_SYNC_MIN_SECONDS, TAKE_HEARD, takeKey, takeOf, voiceSampleText, VOICE_SAMPLE_SECONDS } from "../shared/drama";
@@ -54,6 +56,8 @@ type RunState = {
   assets?: Record<string, string>;
   slots?: Record<string, number>;
   jobs?: Record<string, string>;
+  /** Where a demo's recording stopped, added to what the owner reads when the run fails. */
+  note?: string;
 };
 const readState = async (e: Env, id: string) => json<RunState>((await e.DB.prepare("SELECT provider FROM runs WHERE id=?").bind(id).first<{ provider: string }>())?.provider, {});
 async function patchState(e: Env, id: string, patch: (s: RunState) => void) {
@@ -74,6 +78,7 @@ async function inputUrl(e: Env, runId: string, key: string) {
 /** What people read when a video fails, by the reason's code. */
 export const failureMessages: Record<string, string> = {
   ...renderFailures,
+  ...recordFailures,
   GENERATION_REJECTED: "An AI picture or clip was refused by the content filter. Describe it differently.",
   GENERATION_UNAVAILABLE: "AI pictures are temporarily unavailable. Try again later.",
   GENERATION_TIMEOUT: "An AI picture or clip took too long. Try again.",
@@ -95,7 +100,9 @@ export const FAILED = "This video couldn't be made. Please try again.";
 export async function failRun(e: Env, id: string, code = "INTERNAL") {
   const run = await e.DB.prepare("SELECT video_id,credits,status FROM runs WHERE id=?").bind(id).first<any>();
   if (!run || !["queued", "running"].includes(run.status)) return;
-  const message = `${failureMessages[code] || FAILED}${run.credits > 0 ? " Your credits were refunded." : ""}`;
+  // Where a demo's recording stopped (recordDemo): scene and step numbers and the step's kind, never a page's words.
+  const note = (await readState(e, id)).note;
+  const message = `${failureMessages[code] || FAILED}${note ? ` ${note}` : ""}${run.credits > 0 ? " Your credits were refunded." : ""}`;
   await e.DB.batch([
     e.DB.prepare("UPDATE runs SET status='failed',phase='failed',error=?,updated_at=? WHERE id=? AND status IN ('queued','running')").bind(/^[A-Z_]{2,40}$/.test(code) ? code : "INTERNAL", now(), id),
     ...(run.video_id ? [e.DB.prepare("UPDATE videos SET render_status='failed',render_error=?,updated_at=? WHERE id=? AND render_status IN ('queued','running')").bind(message, now(), run.video_id)] : []),
@@ -164,7 +171,7 @@ export class ContentGeneration extends WorkflowEntrypoint<Env, Job> {
       console.error("Run failed", { runId: id, code });
       await step.do("stop-renders", async () => {
         const s = await readState(e, id);
-        for (const [name, job] of Object.entries(s.jobs || {})) if (s.slots?.[name] !== undefined) await releaseRender(e, s.slots[name], job);
+        for (const [name, job] of Object.entries(s.jobs || {})) if (s.slots?.[name] !== undefined) await (name === "record" ? releaseRecording : releaseRender)(e, s.slots[name], job);
       });
       // HeyGen's copies of the presenter video and the HeyGen Video clips this run asked for (made or not) are deleted.
       await step.do("stop-presenter", async () => {
@@ -282,6 +289,80 @@ async function generateMedia(
   return saved;
 }
 
+/**
+ * A demo's recording (shared/demo.ts), made once; returns the stored file's ID. The recorder (server/recorder.ts)
+ * opens the app and runs each scene's steps at the second its words start on the voice's clock, the same clock the
+ * render lays the scenes on, and answers with a file as long as the video. A step that finds nothing, a page that
+ * does not open and steps that outlast their words stop the run, with a note saying where.
+ */
+async function recordDemo(e: Env, step: WorkflowStep, run: RunInfo, name: string, phase: Phase) {
+  const plan: RecordPayload = await step.do(`${name}-plan`, async () => {
+    const spec = await loadSpec(e, run.video_id);
+    if (isHighlight(spec) || !spec.demo) throw new Error("VIDEO_INVALID");
+    const narration = await narrationContext(e, run.user_id, spec);
+    const timing = storyTiming(spec.scenes, narration.words, Math.min(180, narration.duration), narration.cuts);
+    const s = await patchState(e, run.id, (s) => { (s.jobs ||= {}).record ||= uid(); });
+    return {
+      id: s.jobs!.record, operation: "record" as const, url: spec.demo.url, ...DEMO_FRAME,
+      // A moment longer than the video, so the render never has to start the recording again from its beginning.
+      seconds: Math.round((timing.frames / FPS + 0.3) * 100) / 100,
+      scenes: timing.scenes.map((t) => ({ at: Math.round((t.startFrame / FPS) * 1000) / 1000, steps: (spec.scenes[t.index].steps ?? []).map(demoStepPayload) })),
+    };
+  });
+  /** Says where the recording stopped, for the owner: numbers and the step's kind only. */
+  const stopped = async (code: string, note: string): Promise<never> => {
+    await step.do(`${name}-note`, async () => { await patchState(e, run.id, (s) => { s.note = note; }); });
+    throw new Error(code);
+  };
+  // Up to ~20 minutes: a recording takes as long as the video, plus loading the page, the edit and a free recorder.
+  let duration = 0;
+  for (let i = 0; i < 150 && !duration; i++) {
+    const status = await step.do(`${name}-record-${i}`, { retries: { limit: 2, delay: "10 seconds" }, timeout: "2 minutes" }, async () => {
+      await phase("recording");
+      const s = await readState(e, run.id);
+      let slot = s.slots?.record ?? null;
+      if (slot === null || !s.claims?.["record-accepted"]) {
+        slot = await submitRecording(e, plan, slot, (n) => patchState(e, run.id, (st) => { (st.slots ||= {}).record = n; }).then(() => undefined));
+        if (slot === null) return { status: "running" as const };
+        await patchState(e, run.id, (st) => { (st.claims ||= {})["record-accepted"] = true; });
+      }
+      return recordingStatus(e, slot, plan.id);
+    });
+    if (status.status === "completed") {
+      const late = Number(status.meta?.late) || 0, scene = Number(status.meta?.lateScene);
+      if (late > DEMO_LATE_SECONDS * 1000)
+        await stopped("DEMO_LATE", `The steps of scene ${(Number.isInteger(scene) && scene >= 0 ? scene : 0) + 1} ran ${(late / 1000).toFixed(1)} seconds over: give that scene more words, or move steps to the next one.`);
+      duration = status.duration || plan.seconds;
+    } else if (status.status === "failed") {
+      const code = typeof status.error === "string" && /^DEMO_[A-Z_]+$/.test(status.error) ? status.error : "DEMO_FAILED";
+      const n = Number(status.meta?.scene), k = Number(status.meta?.step);
+      const did = Number.isInteger(n) && Number.isInteger(k) ? plan.scenes[n]?.steps[k] : undefined;
+      console.error("Recording failed", { runId: run.id, code, scene: Number.isInteger(n) ? n : null, step: Number.isInteger(k) ? k : null });
+      await stopped(code, did ? `It stopped at scene ${n + 1}, step ${k + 1} (${demoStepNames[did.do].toLowerCase()}).` : Number.isInteger(n) && k === -1 ? "The app's first page didn't open." : "");
+    } else await step.sleep(`${name}-wait-${i}`, "8 seconds");
+  }
+  if (!duration) throw new Error("DEMO_TIMEOUT");
+  const saved = await step.do(`${name}-save`, safe, async () => {
+    const s = await readState(e, run.id);
+    const existing = s.assets?.[name] && await e.DB.prepare("SELECT id FROM media_assets WHERE id=? AND status='ready'").bind(s.assets[name]).first();
+    if (existing) return s.assets![name];
+    const assetId = s.assets?.[name] || uid();
+    await patchState(e, run.id, (st) => { (st.assets ||= {})[name] = assetId; });
+    const key = mediaKey(run.user_id, assetId, "mp4");
+    const bytes = await storeStream(e, key, await recordingFile(e, s.slots!.record, plan.id), 400 * MB, "video/mp4");
+    // Kept as a clip made for the video (the kinds a file can have); `demo` says it is a recording, not an AI clip.
+    await recordFile(e, key, e.DB.prepare(
+      "INSERT OR REPLACE INTO media_assets(id,user_id,video_id,kind,name,object_key,mime,bytes,duration,width,height,status,meta,created_at,updated_at) VALUES (?,?,?,'ai_clip',?,?,'video/mp4',?,?,?,?,'ready','{\"demo\":true}',?,?)",
+    ).bind(assetId, run.user_id, run.video_id, `Recording of ${new URL(plan.url).hostname}`.slice(0, 160), key, bytes, duration, plan.width, plan.height, now(), now()));
+    return assetId;
+  });
+  await step.do(`${name}-release`, async () => {
+    const s = await readState(e, run.id);
+    if (s.slots?.record !== undefined) await releaseRecording(e, s.slots.record, plan.id);
+  });
+  return saved;
+}
+
 /** Writes a value into the stored spec (the video may have been edited meanwhile only by this run). */
 async function updateSpec(e: Env, videoId: string, change: (spec: any) => void) {
   const row = await e.DB.prepare("SELECT spec FROM videos WHERE id=?").bind(videoId).first<{ spec: string }>();
@@ -321,6 +402,8 @@ async function makeVideo(e: Env, step: WorkflowStep, run: RunInfo, phase: Phase)
       const assetId = shot ? shot.assetId : m.kind === "image"
         // An ad's pictures are drawn from the photos of its product; any other from the video's reference sheets.
         ? await drawPicture(e, step, run, `ai-${i}`, m, phase, () => (m.product ? productPhotos(e, run, first) : m.people ? peoplePhotos(e, run, first) : referencePictures(e, run, sheets, first.scenes[m.path[1] as number]?.place)))
+        // A demo's recording: the app, recorded by the recorder on the voice's clock.
+        : m.demo ? await recordDemo(e, step, run, `ai-${i}`, phase)
         // An ad in one shot is filmed from the photos alone.
         : m.oneShot ? await generateMedia(e, step, run, `ai-${i}`, m, phase, undefined, () => productPhotos(e, run, first))
         // An ad's shot is filmed from its picture with the same photos.
@@ -330,6 +413,8 @@ async function makeVideo(e: Env, step: WorkflowStep, run: RunInfo, phase: Phase)
       await step.do(`ai-${i}-apply`, async () => updateSpec(e, videoId, (spec) => {
         // An ad's one shot is the video's background clip.
         if (m.oneShot) { spec.backdrop = { assetId }; return; }
+        // So is a demo's recording, kept with what it was made from.
+        if (m.demo) { spec.backdrop = { assetId }; spec.demo = { ...spec.demo, recorded: m.demo }; return; }
         let target = spec;
         for (const part of m.path) target = target[part];
         target[m.key] = assetId;
@@ -345,7 +430,8 @@ async function makeVideo(e: Env, step: WorkflowStep, run: RunInfo, phase: Phase)
   // A lip-synced clip is made from its scene's stretch of the voice, so after it too (it has no model to choose); so
   // is a film's cutaway, asked for as long as its scene is on the voice's clock.
   // So is an ad's one shot, asked for as long as the voice.
-  const afterVoice = (m: PendingMedia, i: number) => m.kind === "clip" && (!!m.oneShot || (!!m.from && (!!m.lipSync || !!m.cutaway || models.get(i) === "heygen-video-1")));
+  // So is a demo's recording: its steps run on the voice's clock.
+  const afterVoice = (m: PendingMedia, i: number) => m.kind === "clip" && (!!m.oneShot || !!m.demo || (!!m.from && (!!m.lipSync || !!m.cutaway || models.get(i) === "heygen-video-1")));
   await make((m, i) => !afterVoice(m, i));
   // A film records no narration: its shots say their own lines.
   if (first.narration.kind === "voice" && !narrationCurrent(first) && !isFilm(first)) await makeNarration(e, step, run, first, phase);
@@ -876,7 +962,8 @@ async function resolveContext(e: Env, run: RunInfo, spec: Spec): Promise<PlanCon
     for (const a of (await e.DB.prepare(`SELECT id,object_key,mime,duration,width,height,kind,meta FROM media_assets WHERE user_id=? AND status='ready' AND id IN (${assets.map(() => "?").join(",")})`)
       .bind(run.user_id, ...assets).all<any>()).results)
       media[a.id] = {
-        key: a.object_key, kind: a.mime.split("/")[0], duration: a.duration, width: a.width, height: a.height, ai: ["ai_image", "ai_clip"].includes(a.kind),
+        // A demo's recording is kept as a clip of the video, but nothing in it is AI-made.
+        key: a.object_key, kind: a.mime.split("/")[0], duration: a.duration, width: a.width, height: a.height, ai: ["ai_image", "ai_clip"].includes(a.kind) && !json<any>(a.meta, {}).demo,
         ...(moment && moment.assetId === a.id && { words: storedTranscript(a.meta, Math.max(0, moment.start - 2), moment.end + 2)?.words || [] }),
       };
   const items = referencedLibrary(spec);

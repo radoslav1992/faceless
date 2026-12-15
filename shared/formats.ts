@@ -15,6 +15,7 @@ import { PEOPLE_STILL, peopleSchema } from "./people";
 import { adClipPrompt, adStill, AD_CLIP_QUALITY, oneShotCredits, oneShotOf, oneShotPrompt, oneShotSeconds, productSchema } from "./ad";
 import { acted, cutawayPrompt, filmTiming, lipSyncPrompt, shotPrompt, shotSeconds, shotStill, takeKey } from "./drama";
 import { languageName } from "./series";
+import { demoSchema } from "./demo";
 import {
   characterSheetPrompt, clipFor, clipPrompt, estimatedTimings, fingerprint, masterShotPrompt, narrationKey, narrationSchema, narrationVoice, placeKey, placeOf, placeSchema, placeSheetPrompt, scenePrompt, storySceneSchema, storyScript, storyStyleIds, storyTiming, textWords, STORY_MAX_CHARS, STORY_MAX_PLACES, STORY_MAX_SCENES, voicedScript, type StoryStyle,
 } from "./story";
@@ -132,6 +133,8 @@ export const storySpec = z.object({
   product: productSchema.optional(),
   /** Photos of the people the video is for (shared/people.ts): its pictures show them. A test, for administrators. */
   people: peopleSchema.optional(),
+  /** A product demo (shared/demo.ts; administrators only, server/videos.ts): the web app its scenes' steps are recorded on. */
+  demo: demoSchema.optional(),
   /**
    * An episode of a drama (shared/drama.ts): its number in the season, the season's length, and what happens in it,
    * which the writer of the next episode reads. Set when the episode is written.
@@ -140,6 +143,9 @@ export const storySpec = z.object({
 })
   // An ad is its kind and its product's photos together: put together like a cinematic video, without a background clip or a presenter.
   .refine((s) => (s.kind === "ad") === !!s.product, "A product ad needs photos of the product.")
+  // A demo is its kind and its app's address together; its picture is the recording alone, kept as its background clip.
+  .refine((s) => (s.kind === "demo") === !!s.demo, "A product demo needs the address of the app.")
+  .refine((s) => !s.demo || (!s.presenter && !s.film && !s.product && !s.people && !s.backdrop?.libraryId && s.scenes.every((x) => !x.acted && !x.lipSync && !x.cutaway)), "A product demo shows the recording of the app alone.")
   // Filmed shot by shot, or in one shot: then the one clip is its background clip, a file of the owner's made with the video.
   // The people of a video are in its pictures: not an ad's (its photos are its product's), nor behind a background clip.
   .refine((s) => !s.people || (!s.product && !s.backdrop), "Photos of people go with a video of pictures.")
@@ -215,6 +221,15 @@ export const isFilm = (spec: StorySpec) => spec.narration.kind === "voice" && !s
  * cutaway. Its pictures are drawn from master shots of its places, with the speaker's face in view.
  */
 export const isShotFilm = (spec: StorySpec) => !!spec.film && !spec.backdrop && spec.scenes.every((s) => s.source === "clip" && (!!s.acted || !!s.lipSync || !!s.cutaway));
+/**
+ * What a demo's recording is made from (shared/demo.ts): the app's address, the voice and every scene's words and
+ * steps. The words give the clock the steps run on, so new words need a new recording as much as new steps do.
+ */
+export const demoKey = (spec: StorySpec) => `demo:${fingerprint(JSON.stringify([
+  spec.demo?.url ?? "", spec.narration.kind === "voice" ? spec.narration.voiceId : spec.narration.assetId, spec.scenes.map((s) => [s.text, s.tone, s.steps ?? []]),
+]))}`;
+/** Whether a demo has the recording of its current words and steps (none is made again). */
+export const demoRecorded = (spec: StorySpec) => !!spec.demo && !!spec.backdrop?.assetId && spec.demo.recorded === demoKey(spec);
 /** A film's clock once every shot has its take (null before, and for any other video). */
 export const filmClock = (spec: StorySpec) => (isFilm(spec) && spec.narration.kind === "voice" ? filmTiming(spec.scenes, spec.narration.voiceId) : null);
 /** The AI voice is recorded for the video's current words and voice (no new recording is paid). */
@@ -267,6 +282,11 @@ export type PendingMedia = {
    * (asked for about this many seconds until then); it becomes the video's background clip.
    */
   oneShot?: number;
+  /**
+   * A demo's recording (shared/demo.ts): the app recorded while the voice's words are said, made after the voice and
+   * as long as it, by the recorder; it becomes the video's background clip. `demo` is the key it is made for.
+   */
+  demo?: string;
   /** What it costs, when not a clip's usual price by its length and quality. */
   credits?: number;
   /** The model the clip is made with whoever owns it: an ad's shots are its model's (shared/ad.ts). */
@@ -287,7 +307,7 @@ export type PictureSheet = { kind: "character" | "place" | "scene"; prompt: stri
 export function pictureSheets(spec: StorySpec): PictureSheet[] {
   // An ad's pictures are drawn from the photos of its product, never from a drawn sheet; so are those of a video with
   // photos of its people.
-  if (spec.product || spec.people) return [];
+  if (spec.product || spec.people || spec.demo) return [];
   const drawn = spec.backdrop ? [] : spec.scenes.filter((s, i) => (s.source === "image" || s.source === "clip") && !showsPresenter(spec, i));
   if (drawn.length < 2) return [];
   const sheet = (kind: PictureSheet["kind"], prompt: string, place?: string): PictureSheet => ({ kind, prompt, key: `sheet:${fingerprint(prompt)}`, ...(place && { place }) });
@@ -318,6 +338,12 @@ export function pendingMedia(spec: Spec): PendingMedia[] {
         kind: "clip", prompt: oneShotPrompt(spec.scenes.map((s) => s.description), spec.product.assets.length, spec.product.name), path: [], key: "backdrop",
         quality: AD_CLIP_QUALITY, product: true, audio: true, oneShot: seconds, credits: oneShotCredits(seconds, spec.product.model),
       });
+    return out;
+  }
+  // A demo (shared/demo.ts): no pictures, one recording of the app for the whole video, free, made again whenever
+  // its words or steps change.
+  if (spec.demo) {
+    if (!demoRecorded(spec)) out.push({ kind: "clip", prompt: `Recording of ${spec.demo.url}`, path: [], key: "backdrop", demo: demoKey(spec), credits: 0 });
     return out;
   }
   // A background clip replaces the pictures of every scene.
@@ -385,7 +411,7 @@ export function freeRedos(spec: Spec, before?: Spec): { media: Set<PendingMedia>
   const given = before.redone ?? {};
   let left = FREE_REDO_SCENES - Object.keys(given).length;
   for (const m of pendingMedia(spec)) {
-    if (m.path[0] !== "scenes" || m.oneShot || m.sheet || m.product) continue;
+    if (m.path[0] !== "scenes" || m.oneShot || m.demo || m.sheet || m.product) continue;
     const i = m.path[1] as number, now = spec.scenes[i], was = before.scenes[i];
     if (!now || !was || was.description !== now.description || was.source !== now.source) continue;
     if (m.kind === "clip" && (was.clipSeconds !== now.clipSeconds || was.clipQuality !== now.clipQuality || was.clipModel !== now.clipModel)) continue;
@@ -458,7 +484,7 @@ export function estimatedSeconds(spec: Spec) {
  * already: none of those change. `count`: how many scenes changed.
  */
 export function animatedSpec(spec: StorySpec, quality: ClipQuality = "regular", only?: number[]): { spec: StorySpec; count: number } {
-  if (spec.backdrop || spec.product) return { spec, count: 0 };
+  if (spec.backdrop || spec.product || spec.demo) return { spec, count: 0 };
   const recorded = narrationCurrent(spec) && spec.generated?.words.length ? spec.generated.words : null;
   const said = recorded ?? estimatedTimings(textWords(storyScript(spec.scenes)));
   const timed = storyTiming(spec.scenes, said, Math.max(1, (said.at(-1)?.end ?? 1) + (recorded ? 0.3 : 0.5))).scenes;
@@ -480,6 +506,7 @@ export function translatable(spec: Spec): string | null {
   if (spec.scenes.some((s) => s.acted || s.lipSync || s.cutaway)) return "A film's lines are said in its shots, so it can't be translated.";
   if (spec.presenter) return "A video with a presenter can't be translated yet.";
   if (spec.product && oneShotOf(spec.product.model)) return "An ad filmed in one shot can't be translated yet.";
+  if (spec.demo) return "A product demo can't be translated yet: its recording follows its own words.";
   if (pendingMedia(spec).length) return "Make the video first: a translation uses its pictures.";
   return null;
 }
