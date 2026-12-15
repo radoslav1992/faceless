@@ -379,7 +379,13 @@ navigate within the site it started on; downloads, pop-ups, permission prompts, 
 connections are off; the container is given no variables, secrets or links to anyone's files; and it records one
 job and exits, so the next job starts on a fresh machine. Not in it yet: signing in (stored logins), proof that the
 site is the customer's own (needed before this opens to customers), a wide 1920 × 1080 cut and regular YouTube
-uploads, key and click sounds, drag and drop.
+uploads, title cards, several shots with cuts, drag and drop.
+
+**The recording's sounds** (`soundTrack` in `recorder/record.cjs`, the files in `recorder/sounds/`: made with
+ElevenLabs for the Cell by Cell lesson videos). The recorder notes every key typed, click, highlight and camera move
+on the narration's clock and mixes a sound at each (a key, a click, a pop, a whoosh that lands as the camera
+arrives) into the recording's own audio track. The render plays that track under the voice and the music
+(`DEMO_SOUND` as the background clip's `audio`); a recording made before the sounds has no track and stays silent.
 
 **Cinematic videos** (`shared/film.ts`; for everyone). A narrated video made the way AI short
 films are, as a flag on the video (`film` in its spec), not a video type, so any story style can be made this way.
