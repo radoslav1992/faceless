@@ -296,6 +296,10 @@ video is attached to it); its failure refunds the credits and the Clips page say
 | `RENDERER_OUTDATED` | the renderer finished a video without the sound effects it asked for: its image is older than the Worker (deployed without the container, or mid-rollout). Run **Actions → Deploy** on GitHub (or `npm run deploy` with Docker); the person tries again |
 | `MEDIA_TIMEOUT` | no render finished in about 40 minutes (no free container, or a stuck render), or maintenance ended a run at 3 hours |
 | `MEDIA_LOST` | the container no longer knew the job (it restarted) |
+| `DEMO_STEP`, `DEMO_PAGE` | a product demo's step found nothing on the page, or a page didn't open: the owner reads which scene and step, and fixes it in the editor |
+| `DEMO_BLOCKED` | the recording tried to leave its site or reach a host that is not public https; `Recording failed` in the logs has the scene and step |
+| `DEMO_LATE` | the steps of a scene ran over its words by more than 2.5 s (a slow page, or too many steps): the owner gives the scene more words |
+| `DEMO_UNAVAILABLE`, `DEMO_LOST`, `DEMO_TIMEOUT`, `DEMO_FAILED` | the recorder (`DemoRecorder` in Containers) did not answer, restarted, or failed: check its instances and logs (`recorder listening`, `record <id> failed <code>`) |
 | `MEDIA_PROCESSING_FAILED`, `MEDIA_INVALID`, `MEDIA_NO_AUDIO`, `MEDIA_TOO_LONG`, `MEDIA_CANCELLED` | the renderer refused or failed the job; the workflow log (`Render failed`) has the run ID and FFmpeg's last error line (`detail`) |
 | `MEDIA_INPUT`, `MEDIA_FORMAT`, `MEDIA_TOO_LARGE` | a file of the video is missing or unreadable. Caused by the request |
 | `VIDEO_INVALID` | the stored spec no longer validates. Caused by the request |

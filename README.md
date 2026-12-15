@@ -27,6 +27,9 @@ and the maintenance cron.
   - **Storytime**: a title question, then the story narrated over a looping background clip;
   - **Text to video**: the owner's own script, split into scenes and illustrated.
 
+  Being tested by administrators: **Product demo** (`shared/demo.ts`), a narrated screen recording of a web app,
+  made by a browser that follows a list of steps (click, type, highlight, zoom) in time with the voice.
+
   On top of these sit 22 ready-made styles in six categories (scary stories, history, fun facts, POV scenarios,
   bedtime stories, "Your own topic" and more), each with its brief for the writer, voice, art style, length and music
   mood. There are 15 art styles, 26 narration languages, 21 caption styles, and the narration voices administrators

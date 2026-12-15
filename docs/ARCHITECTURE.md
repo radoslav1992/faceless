@@ -5,6 +5,7 @@
 React 19 + React Router + Vite (client, `src/`), a Hono Worker (`server/`), Cloudflare D1 (schema in
 `migrations/0001_initial.sql`), a private R2 bucket (`MEDIA`), two Workflows (`ContentGeneration`, `Publication`), a
 Containers pool of three FFmpeg renderers (`renderer/server.py`, reached through the `MediaRenderer` Durable Object),
+two browser recorders for product demos (`recorder/`, `DemoRecorder`),
 Workers AI for text, and a cron every minute. Contracts shared by the client and the Worker live in `shared/`: plans
 and credits, series settings and schedules, templates and video types, the video spec and its timing, captions and
 on-screen text, renderer payloads and the networks' limits.
@@ -323,6 +324,45 @@ voiceover's lines and the shots' descriptions. The editor's "Film it again" clea
 save films it anew. Priced per five seconds of clip (`oneShotModels`): 6 credits with Seedance 2.0 Fast (about $0.24 a second to run:
 19 credits for a 15-second ad, the longest it makes), 12 with Seedance 2.5 (about $0.47 a second: 37 credits for 15
 seconds, 74 for 30).
+
+**Product demos** (`shared/demo.ts`; a test, for administrators). A narrated screen recording of a real web app
+being used: the video kind `demo`, with the `demo` of its spec (the address of the app's first page) and, on every
+scene, the `steps` done on the page while the scene's words are said. Steps are data from a fixed list, never code:
+open a page of the same site, click, type, highlight, zoom, scroll, wait; each points at the words a person reads on
+the page or at a CSS selector. In Create an administrator picks Product demo (the template `demo`, marked `test`:
+hidden from everyone else, from the public pages, series and the API, and refused by the server for anyone else),
+gives the address and the narration; `POST /api/story/draft` splits the narration into scenes (nothing is written by
+a model, which has never seen the app) and the editor's scene panel takes each scene's steps (`src/app/demo-ui.tsx`),
+warning when they take longer than the scene's words. Then:
+- the voice is recorded as for any video;
+- **the recording** (`recordDemo` in `server/content-workflow.ts`): the recorder is sent the address, the picture
+  (1080 × 1920 at scale 2, so the page is 540 CSS pixels across: a phone's layout) and each scene's steps with the
+  second its words start on the voice's clock (`storyTiming`, the clock the render uses). It answers with an MP4
+  exactly as long as the video, stored as a file of the video (kept as an `ai_clip` with `meta.demo`, never counted
+  as AI-made) and set as its background clip (`backdrop.assetId`), as an ad filmed in one shot is. `demo.recorded`
+  keeps what it was made from (`demoKey`: the address, the voice, every scene's words and steps), so new words or
+  steps record it again; the editor's **Record again** forgets it;
+- the render is unchanged: the recording plays once behind the voice, the subtitles and the music.
+It costs what a video of its length costs; the recording is free (`credits: 0` in `pendingMedia`), also when it is
+made again. A step that finds nothing, a page that does not open, a page outside the site, or steps that start more
+than `DEMO_LATE_SECONDS` (2.5) after their words stop the run, refunded, with a note saying which scene and step
+(numbers and the step's kind only, never a page's words). A demo has no presenter, pictures, sound effects or
+library background clip, and can't be translated. Nothing posts by itself: it is not a series', so its owner posts it.
+
+**The recorder** (`recorder/`, `server/recorder.ts`; ported from the lesson videos of Cell by Cell). A container of
+its own (`DemoRecorder`, two instances of `standard-4`), never the renderer: Playwright's image with a headed
+Chromium on a virtual screen (Xvfb) captured by FFmpeg's `x11grab` in real time. `record.cjs` loads the page, flashes
+a mark in the corner so the edit knows where the clock starts in the file, runs each scene's steps at its second
+(a visible pointer, eased moves, typing at a human pace), then cuts the capture to the clock and applies the zooms
+in the edit (FFmpeg `zoompan` with eased moves: the page itself is never transformed). `server.cjs` has the
+renderer's job contract (`POST /jobs`, `GET /jobs/:id`, `/file/0`, `DELETE`). The page is the customer's, so it is
+treated as hostile: only https to public host names is loaded (every request and WebSocket is checked, and the
+address each answer came from, so a name that resolves to a private address stops the job); the page may only
+navigate within the site it started on; downloads, pop-ups, permission prompts, service workers and speculative
+connections are off; the container is given no variables, secrets or links to anyone's files; and it records one
+job and exits, so the next job starts on a fresh machine. Not in it yet: signing in (stored logins), proof that the
+site is the customer's own (needed before this opens to customers), a wide 1920 × 1080 cut and regular YouTube
+uploads, key and click sounds, drag and drop.
 
 **Cinematic videos** (`shared/film.ts`; for everyone). A narrated video made the way AI short
 films are, as a flag on the video (`film` in its spec), not a video type, so any story style can be made this way.

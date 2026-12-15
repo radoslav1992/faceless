@@ -15,6 +15,9 @@ import {
 } from "./story-model";
 import { pendingClipCredits, filmClock, isFilm, narrationCurrent, pendingMedia, presenterCurrent, presenterNeeded, showsPresenter, specCredits, spokenSeconds, type StorySpec, freeRedos, redoKey, FREE_REDO_SCENES } from "../../shared/formats";
 import { oneShotOf } from "../../shared/ad";
+import { demoRecorded } from "../../shared/formats";
+import { demoStepsSeconds } from "../../shared/demo";
+import { DemoSection, DemoSteps } from "./demo-ui";
 import { shotSeconds, takeKey } from "../../shared/drama";
 import { presenterLayoutInfo, presenterQualityInfo } from "../../shared/presenter";
 import {
@@ -116,9 +119,12 @@ export function StoryEditor({ spec, onChange, initial, before, upload, renderedS
     if (presenterCurrent(spec)) return { url: fileUrl(spec.presented!.assetId), kind: "video", synced: true };
     return avatar?.preview ? { url: avatar.preview, kind: "image" } : { pending: `${avatar?.name ?? "The presenter"} speaks this scene`, label: "Presenter" };
   }, [spec, avatar]);
-  const pictures = useMemo(() => spec.scenes.map((s, i): ScenePicture => (spec.backdrop && backdrop
+  // A demo (shared/demo.ts) plays its recording on the voice's clock, once it is made for these words and steps.
+  const demoPicture = useMemo((): ScenePicture | null => (!spec.demo ? null
+    : demoRecorded(spec) ? { url: fileUrl(spec.backdrop!.assetId!), kind: "video", synced: true } : { pending: "Your app is recorded here when the video is made", label: "Recording" }), [spec]);
+  const pictures = useMemo(() => spec.scenes.map((s, i): ScenePicture => (demoPicture ? demoPicture : spec.backdrop && backdrop
     ? { url: backdrop.url, kind: "video" as const, loop: true }
-    : presenterPicture && showsPresenter(spec, i) ? presenterPicture : media.picture(s, timed[i].end - timed[i].start))), [spec, backdrop, media, timed, presenterPicture]);
+    : presenterPicture && showsPresenter(spec, i) ? presenterPicture : media.picture(s, timed[i].end - timed[i].start))), [spec, backdrop, media, timed, presenterPicture, demoPicture]);
   // An AI clip's still is the picture it was made from; the presenter's is the avatar.
   const thumbs = useMemo(() => spec.scenes.map((s, i) => (showsPresenter(spec, i) ? avatar?.preview ?? null
     : s.imageId && (s.source === "image" || s.source === "clip") ? fileUrl(s.imageId) : "url" in pictures[i] && pictures[i].kind === "image" ? (pictures[i] as { url: string }).url : null)), [spec, pictures, avatar]);
@@ -156,7 +162,9 @@ export function StoryEditor({ spec, onChange, initial, before, upload, renderedS
         <div className="preview-phone">
           <StoryPreview segments={segments} scenes={timed} pictures={pictures} captions={captions} headline={headline} player={player} audioUrl={audioUrl}
             label={`Preview of the narrated video, ${spec.scenes.length} scenes, ${clockText(clock.duration)}`} />
-          <p className="muted small story-note">{film
+          <p className="muted small story-note">{spec.demo
+            ? (demoRecorded(spec) ? "The preview plays the recording with the voice and the subtitles; the music plays in the made video." : "The app is recorded when the video is made. Until then, the preview times the words from the script.")
+            : film
             ? (filmClock(spec) ? "A film: the preview plays the shots with their own sound, cut where the render cuts them; the music plays in the made video." : "A film: its shots are made with the video. Until then, the preview times the lines from the script.")
             : clock.source === "estimate"
             ? "Until the voice is made, the preview times the words from the script."
@@ -198,13 +206,14 @@ export function StoryEditor({ spec, onChange, initial, before, upload, renderedS
       </EditorSection>
       {/* A film's shots speak for themselves: no presenter, and no clip behind them. */}
       {/* Nor does a product ad (shared/ad.ts), which is made of filmed shots. */}
-      {!film && !spec.product && <PresenterSection spec={spec} onChange={onChange} />}
+      {spec.demo && <DemoSection spec={spec} onChange={onChange} />}
+      {!film && !spec.product && !spec.demo && <PresenterSection spec={spec} onChange={onChange} />}
       {/* An ad filmed in one shot (shared/ad.ts): its one clip plays behind the whole video; filming it again is new AI work. */}
       {oneShotOf(spec.product?.model) && <EditorSection title="The ad's film" hint="One clip, filmed from your photos and the shots' descriptions, plays behind the whole ad with its own sound."
         action={spec.backdrop ? <button type="button" className="btn sm" onClick={() => onChange({ ...spec, backdrop: null })}><Film size={14} aria-hidden="true" /> Film it again</button> : undefined}>
         <p className="muted small">{spec.backdrop ? "Changing a shot's description changes the film only when it is filmed again." : "It is filmed when the video is made, after the voice, and as long as the voice."}</p>
       </EditorSection>}
-      {!film && !spec.product && <EditorSection title="Background clip" hint="One clip loops behind the whole video instead of a picture per scene (storytime). No AI pictures are made."
+      {!film && !spec.product && !spec.demo && <EditorSection title="Background clip" hint="One clip loops behind the whole video instead of a picture per scene (storytime). No AI pictures are made."
         action={spec.backdrop
           ? <button type="button" className="btn sm ghost" onClick={() => onChange({ ...spec, backdrop: null })}>Use pictures</button>
           : <button type="button" className="btn sm" onClick={onBackdrop}><Film size={14} aria-hidden="true" /> Choose clip</button>}>
@@ -227,7 +236,8 @@ export function StoryEditor({ spec, onChange, initial, before, upload, renderedS
           </label>
         </EditorSection>
       )}
-      <SoundSection spec={spec} onChange={onChange} library={sounds} />
+      {/* A demo is one recording: it has no scene changes to hear. */}
+      {!spec.demo && <SoundSection spec={spec} onChange={onChange} library={sounds} />}
       <StoryPlan spec={spec} creditsLeft={creditsLeft} music={music} initial={initial} before={before} recordingSeconds={spec.narration.kind === "upload" ? clock.duration : undefined} />
       {picker === "library" && <LibraryPicker kind="scene" onClose={() => setPicker(null)}
         onPick={(i) => { media.remember(i.id, libraryKnown(i)); setScene({ source: "library", libraryId: i.id, assetId: undefined }); setPicker(null); }} />}
@@ -356,6 +366,9 @@ function SceneInspector({ spec, index, scene, seconds, known, onChange, pick, on
         {voice && <button type="button" className="btn sm ghost danger" disabled={spec.scenes.length <= 1} onClick={onDelete}><Trash2 size={14} aria-hidden="true" /> Delete</button>}
       </div>
       <hr />
+      {/* A demo's scene shows the app: what is done on it while the words are said (shared/demo.ts). */}
+      {spec.demo && <DemoSteps url={spec.demo.url} steps={scene.steps ?? []} seconds={seconds} index={index} onChange={(steps) => onChange({ steps })} />}
+      {!spec.demo && <>
       <span className="small strong-label">Picture of scene {index + 1}</span>
       {showsPresenter(spec, index) && (
         <p className="notice small presenter-note">
@@ -475,6 +488,7 @@ function SceneInspector({ spec, index, scene, seconds, known, onChange, pick, on
         {index === 0 && <span className="hint">The first scene starts the video.</span>}
       </label>
       <SceneSound spec={spec} index={index} scene={scene} library={sounds} onScene={onChange} onSpec={onSpec} />
+      </>}
     </div>
   );
 }
@@ -487,7 +501,8 @@ export function storyPrice(spec: StorySpec, initial: boolean, recordingSeconds?:
   const free = new Set(initial ? [] : [...freeRedos(spec, before).media].map((m) => `${m.kind}:${m.path.join(".")}`));
   const pending = all.filter((m) => !free.has(`${m.kind}:${m.path.join(".")}`));
   const pictures = pending.filter((m) => m.kind === "image").length;
-  const clips = pending.filter((m) => m.kind === "clip").map((m) => ({ seconds: m.oneShot ?? m.seconds ?? CLIP_SECONDS, quality: m.quality ?? "regular" }));
+  // A demo's recording is no AI clip, and free.
+  const clips = pending.filter((m) => m.kind === "clip" && !m.demo).map((m) => ({ seconds: m.oneShot ?? m.seconds ?? CLIP_SECONDS, quality: m.quality ?? "regular" }));
   const seconds = recordingSeconds ?? speechSeconds(script);
   const voiceAgain = spec.narration.kind === "voice" && !narrationCurrent(spec);
   return {
@@ -502,8 +517,8 @@ export function storyPrice(spec: StorySpec, initial: boolean, recordingSeconds?:
 }
 function StoryPlan({ spec, creditsLeft, music, initial, recordingSeconds, before }: { spec: StorySpec; creditsLeft: number | null; music: string | null; initial: boolean; recordingSeconds?: number; before?: StorySpec }) {
   const p = storyPrice(spec, initial, recordingSeconds, before);
-  const missing = spec.backdrop ? -1 : spec.scenes.findIndex((s) => (s.source === "image" || s.source === "clip") && !s.imageId && s.description.trim().length < 3);
-  const unchosen = spec.backdrop ? -1 : spec.scenes.findIndex((s) => (s.source === "own" && !s.assetId) || (s.source === "library" && !s.libraryId));
+  const missing = spec.backdrop || spec.demo ? -1 : spec.scenes.findIndex((s) => (s.source === "image" || s.source === "clip") && !s.imageId && s.description.trim().length < 3);
+  const unchosen = spec.backdrop || spec.demo ? -1 : spec.scenes.findIndex((s) => (s.source === "own" && !s.assetId) || (s.source === "library" && !s.libraryId));
   const { byId } = useVoices();
   const { byId: avatarById } = useAvatars();
   const voiceName = spec.narration.kind === "voice" ? byId((spec.narration as { voiceId: string }).voiceId)?.name ?? "" : "";
@@ -514,7 +529,18 @@ function StoryPlan({ spec, creditsLeft, music, initial, recordingSeconds, before
   ]] : [];
   // A film (shared/drama.ts): its clips are its shots, and it has no narration to record.
   const film = isFilm(spec), clipsRow = film ? "Shots" : "Animated scenes";
-  const rows: [string, string, number | null][] = initial
+  // A demo (shared/demo.ts): the voice, and the recording of the app, made again for free whenever it changes.
+  const recording: [string, string, number | null] = ["Recording of your app", demoRecorded(spec) ? "unchanged" : `${spec.scenes.reduce((n, s) => n + (s.steps?.length ?? 0), 0)} steps, as long as the voice`, 0];
+  // Steps that outlast their scene's words would make the picture trail the voice (the recorder refuses that).
+  const over = spec.demo ? spec.scenes.findIndex((s) => (s.steps?.length ?? 0) > 0 && demoStepsSeconds(s.steps) > speechSeconds(s.text) + 2.5) : -1;
+  const rows: [string, string, number | null][] = spec.demo
+    ? [
+      initial ? [`New video · about ${clockText(p.seconds)}`, spec.narration.kind === "voice" ? `AI voice ${voiceName}` : "your recording", p.video]
+        : [`New narration${voiceName ? ` · ${voiceName}` : ""}`, p.voice ? `${p.script.length.toLocaleString(SITE.locale)} characters` : "unchanged", p.voice],
+      recording,
+      ["Subtitles" + (music ? ", music" : ""), "rendering", 0],
+    ]
+    : initial
     ? [
       [`New video · about ${clockText(p.seconds)}`, `${spec.narration.kind === "voice" ? `AI voice ${voiceName}` : "your recording"}, ${spec.backdrop ? "a background clip" : `${p.pictures} AI pictures in ${storyStyles[spec.style].name}`}`, p.video],
       [clipsRow, p.clips.length ? p.clips.map((c) => `${c.seconds} s${c.quality === "high" ? " HQ" : ""}`).join(", ") : "none", p.clipCredits],
@@ -541,6 +567,7 @@ function StoryPlan({ spec, creditsLeft, music, initial, recordingSeconds, before
       </table>
       {spec.narration.kind === "voice" && p.script.length > STORY_MAX_CHARS && <p className="notice bad">The script is {p.script.length.toLocaleString(SITE.locale)} characters: up to {STORY_MAX_CHARS.toLocaleString(SITE.locale)} fit in one video.</p>}
       {missing >= 0 && <p className="notice warn">Describe the picture of scene {missing + 1}.</p>}
+      {over >= 0 && <p className="notice warn">The steps of scene {over + 1} take longer than its words. Give it more words or fewer steps, or the recording is refused.</p>}
       {unchosen >= 0 && <p className="notice warn">Choose the media of scene {unchosen + 1}.</p>}
       {creditsLeft !== null && p.total > creditsLeft && <p className="notice warn">This needs {creditsLabel(p.total)} and {creditsLabel(creditsLeft)} are left. Upgrade or add a credit pack.</p>}
     </EditorSection>

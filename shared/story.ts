@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { CaptionWord } from "./captions";
 import { clipModels, clipQualities, SPEECH_CHARS_PER_SECOND } from "./credits";
 import { storyStyles, type StoryStyle } from "./styles";
+import { DEMO_MAX_STEPS, demoStepSchema } from "./demo";
 
 // A narrated video ("story"): a voiceover (an AI voice reading a script, or the owner's own recording) laid out on its own
 // clock and split into scenes of one or two sentences; each scene shows a picture in one shared style (an AI image
@@ -149,6 +150,11 @@ export const storySceneSchema = z
      */
     cutaway: z.literal(true).optional(),
     acted: z.literal(true).optional(),
+    /**
+     * A product demo's scene (shared/demo.ts): what is done on the page while the scene's words are said, in order.
+     * Such a scene shows the recording, never a picture of its own, so it needs no description.
+     */
+    steps: z.array(demoStepSchema).max(DEMO_MAX_STEPS).optional(),
     take: z.object({
       key: z.string().max(80), trim: z.number().min(0).max(20), seconds: z.number().min(0.5).max(20),
       words: z.array(z.object({ text: z.string().max(80), start: z.number().min(0).max(30), end: z.number().min(0).max(30) })).max(200).default([]),
@@ -156,7 +162,7 @@ export const storySceneSchema = z
   })
   .refine((s) => s.source !== "own" || !!s.assetId, "Choose a picture or video for each scene with your own media.")
   .refine((s) => s.source !== "library" || !!s.libraryId, "Choose a library clip or picture for each scene that uses one.")
-  .refine((s) => !["image", "clip"].includes(s.source) || s.description.length >= 3 || !!s.imageId, "Describe the picture of each AI scene.");
+  .refine((s) => !["image", "clip"].includes(s.source) || s.description.length >= 3 || !!s.imageId || !!s.steps, "Describe the picture of each AI scene.");
 export type StoryScene = z.infer<typeof storySceneSchema>;
 /** The voiceover: an AI voice reading the scenes, or the owner's recording (audio or video) and, optionally, its exact script. */
 export const narrationSchema = z.discriminatedUnion("kind", [
@@ -432,14 +438,17 @@ export function splitScene(scenes: StoryScene[], k: number, at: number): StorySc
   const w = words(scenes[k]);
   if (at < 1 || at >= w.length) return scenes;
   const s = scenes[k], a = w.slice(0, at).join(" "), b = w.slice(at).join(" ");
-  const second: StoryScene = { ...s, text: b, keys: keysIn(b, s.keys), imageId: undefined, clipId: undefined, take: undefined, transition: s.acted ? "cut" : "auto" };
+  // A demo's steps stay with the first part: they were written to start with its first words.
+  const second: StoryScene = { ...s, text: b, keys: keysIn(b, s.keys), imageId: undefined, clipId: undefined, take: undefined, transition: s.acted ? "cut" : "auto", ...(s.steps && { steps: [] }) };
   return [...scenes.slice(0, k), { ...s, text: a, keys: keysIn(a, s.keys) }, second, ...scenes.slice(k + 1)];
 }
 /** Joins scene `k` with the next one: their words, the first one's picture. */
 export function mergeScenes(scenes: StoryScene[], k: number): StoryScene[] {
   if (k < 0 || k >= scenes.length - 1) return scenes;
   const a = scenes[k], b = scenes[k + 1];
-  return [...scenes.slice(0, k), { ...a, text: `${a.text} ${b.text}`, keys: [...a.keys, ...b.keys.filter((x) => !a.keys.some((y) => normWord(y) === normWord(x)))].slice(0, 8) }, ...scenes.slice(k + 2)];
+  // A demo's steps follow one another as their scenes did.
+  const steps = a.steps || b.steps ? { steps: [...(a.steps ?? []), ...(b.steps ?? [])].slice(0, DEMO_MAX_STEPS) } : {};
+  return [...scenes.slice(0, k), { ...a, text: `${a.text} ${b.text}`, keys: [...a.keys, ...b.keys.filter((x) => !a.keys.some((y) => normWord(y) === normWord(x)))].slice(0, 8), ...steps }, ...scenes.slice(k + 2)];
 }
 /** Marks or unmarks a word of a scene as a key word (shown in the accent colour). */
 export function toggleKey(scene: StoryScene, word: string): StoryScene {

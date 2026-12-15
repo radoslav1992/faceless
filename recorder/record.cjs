@@ -1,0 +1,439 @@
+// Records a web app being used, for a product demo (shared/demo.ts): a real (headed) Chromium on a virtual screen,
+// captured by FFmpeg, with every scene's steps started on the narration's clock. Ported from the lesson videos of
+// Cell by Cell (a recorder that schedules actions against a voice), made general: the steps are data, never code.
+//
+// The page is the customer's, so it is treated as hostile: only public https hosts are loaded (every request is
+// checked, and the address each answer came from), the page may only navigate within the site it was started on,
+// downloads, pop-ups, permission prompts and service workers are off, and this container holds no secrets.
+const { spawn, execFileSync } = require('node:child_process')
+const dns = require('node:dns/promises')
+const net = require('node:net')
+const fs = require('node:fs')
+const path = require('node:path')
+
+const FPS = 30
+/** Seconds captured before the narration's clock starts, so the first frame is a settled page. */
+const PRE = 1.4
+/** How long a step waits for what it points at. */
+const STEP_TIMEOUT = 8000
+const LOAD_TIMEOUT = 30000
+/** How long a zoom takes to move in or out. */
+const ZOOM_SECONDS = 0.7
+const MAX_SECONDS = 185
+const MAX_SCENES = 40
+const MAX_STEPS = 12
+/** The pictures a recording comes in: tall for Shorts, Reels and TikTok; wide for a regular video. */
+const SIZES = [[1080, 1920], [1920, 1080]]
+/** Local pages (http, private addresses) are recorded only in tests, never from a job's own word. */
+const ALLOW_LOCAL = process.env.RECORDER_ALLOW_LOCAL === '1'
+const DISPLAY = process.env.RECORDER_DISPLAY || ':99'
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+/** A failure people are told about: a short code, and where it happened. */
+class RecordError extends Error {
+  constructor(code, meta = {}) { super(code); this.code = code; this.meta = meta }
+}
+
+// ---- What may be loaded
+
+const privateV4 = (ip) => {
+  const [a, b] = ip.split('.').map(Number)
+  return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && (b === 168 || b === 0)) || (a === 198 && (b === 18 || b === 19)) || a >= 224
+}
+function privateAddress(ip) {
+  if (net.isIPv4(ip)) return privateV4(ip)
+  const s = ip.toLowerCase().replace(/^\[|\]$/g, '')
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(s)
+  if (mapped) return privateV4(mapped[1])
+  return s === '::' || s === '::1' || /^f[cd]/.test(s) || /^fe[89ab]/.test(s) || s.startsWith('ff') || s.startsWith('::ffff:') || s.startsWith('64:ff9b')
+}
+const LOCAL_NAMES = /(^|\.)(localhost|local|internal|intranet|lan|home|corp|test|invalid|example|onion|home\.arpa)$/
+const resolved = new Map()
+/** Whether a host is a public one: a DNS name (never an address) whose every address is public. */
+async function publicHost(hostname) {
+  const host = hostname.toLowerCase().replace(/\.$/, '')
+  if (ALLOW_LOCAL) return true
+  if (!host.includes('.') || net.isIP(host) || host.startsWith('[') || LOCAL_NAMES.test(host)) return false
+  if (!resolved.has(host)) {
+    resolved.set(host, dns.lookup(host, { all: true }).then((all) => all.length > 0 && all.every((a) => !privateAddress(a.address)), () => false))
+  }
+  return resolved.get(host)
+}
+/** Whether a URL may be loaded at all: https on the default port, to a public host, without credentials. */
+async function allowedUrl(raw) {
+  let u
+  try { u = new URL(raw) } catch { return false }
+  if (['data:', 'blob:', 'about:'].includes(u.protocol)) return true
+  if (ALLOW_LOCAL && u.protocol === 'http:') return true
+  if (!['https:', 'wss:'].includes(u.protocol) || u.port || u.username || u.password) return false
+  return publicHost(u.hostname)
+}
+const site = (hostname) => hostname.toLowerCase().replace(/^www\./, '')
+/** Whether a page of `hostname` belongs to the site the recording was started on (the same host, or under it). */
+const sameSite = (hostname, start) => site(hostname) === site(start) || site(hostname).endsWith('.' + site(start))
+
+// ---- The job, checked
+
+const text = (v, max, min = 0) => {
+  if (typeof v !== 'string' || v.length < min || v.length > max) throw new RecordError('DEMO_INVALID')
+  return v
+}
+const number = (v, min, max) => {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < min || v > max) throw new RecordError('DEMO_INVALID')
+  return v
+}
+/** What a step points at: the words on a button, link, field or anywhere on the page (`text`), or a CSS selector. */
+function target(v, required = true) {
+  if (v === undefined || v === null) { if (required) throw new RecordError('DEMO_INVALID'); return null }
+  if (typeof v !== 'object' || !['text', 'css'].includes(v.by)) throw new RecordError('DEMO_INVALID')
+  return { by: v.by, value: text(v.value, 200, 1) }
+}
+function checkedStep(s) {
+  if (!s || typeof s !== 'object') throw new RecordError('DEMO_INVALID')
+  switch (s.do) {
+    case 'goto': return { do: 'goto', url: text(s.url, 500, 1) }
+    case 'click': return { do: 'click', target: target(s.target) }
+    case 'type': return { do: 'type', target: target(s.target, false), text: text(s.text, 300, 1), enter: s.enter === true }
+    case 'highlight': return { do: 'highlight', target: target(s.target), seconds: s.seconds === undefined ? 1.6 : number(s.seconds, 0.5, 10) }
+    case 'zoom': return { do: 'zoom', target: target(s.target, false), scale: s.scale === undefined ? 1.6 : number(s.scale, 1.1, 3) }
+    case 'scroll': return { do: 'scroll', target: target(s.target, false), y: s.y === undefined ? 0 : number(s.y, -20000, 20000) }
+    case 'wait': return { do: 'wait', seconds: number(s.seconds, 0.1, 20) }
+    default: throw new RecordError('DEMO_INVALID')
+  }
+}
+/** A job's payload as the recorder will run it; anything out of bounds is refused before a browser starts. */
+function checkedPlan(p) {
+  if (!p || typeof p !== 'object') throw new RecordError('DEMO_INVALID')
+  const size = SIZES.find(([w, h]) => w === p.width && h === p.height)
+  if (!size) throw new RecordError('DEMO_INVALID')
+  let url
+  try { url = new URL(text(p.url, 500, 1)) } catch { throw new RecordError('DEMO_INVALID') }
+  if (url.protocol !== 'https:' && !(ALLOW_LOCAL && url.protocol === 'http:')) throw new RecordError('DEMO_INVALID')
+  const seconds = number(p.seconds, 2, MAX_SECONDS)
+  if (!Array.isArray(p.scenes) || !p.scenes.length || p.scenes.length > MAX_SCENES) throw new RecordError('DEMO_INVALID')
+  let last = 0
+  const scenes = p.scenes.map((s) => {
+    const at = number(s?.at, last, seconds)
+    last = at
+    if (!Array.isArray(s.steps) || s.steps.length > MAX_STEPS) throw new RecordError('DEMO_INVALID')
+    return { at, steps: s.steps.map(checkedStep) }
+  })
+  // The page is `width / scale` CSS pixels across: 540 for a tall picture, which is a phone's layout.
+  const scale = p.scale === undefined ? (size[0] < size[1] ? 2 : 1.5) : number(p.scale, 1, 3)
+  return { url: url.href, width: size[0], height: size[1], scale, seconds, scenes }
+}
+
+// ---- The screen and the browser
+
+function startScreen(job, width, height) {
+  // Taller than the picture: the browser's own bars sit above the part that is captured.
+  const x = spawn('Xvfb', [DISPLAY, '-screen', '0', `${width}x${height + 400}x24`, '-nocursor', '-nolisten', 'tcp'], { stdio: 'ignore' })
+  job.children.add(x)
+  x.on('exit', () => job.children.delete(x))
+  return sleep(900)
+}
+
+/** What every page of the recording gets: a pointer the capture can see, a ring on clicks, boxes and the sync mark. */
+function pageHelpers() {
+  const make = () => {
+    if (!document.documentElement || document.getElementById('__cursor')) return
+    const c = document.createElement('div')
+    c.id = '__cursor'
+    c.innerHTML = '<svg width="28" height="28" viewBox="0 0 24 24"><path d="M5 3l14 8.5-6.2 1.3 3.6 6.6-2.6 1.4-3.6-6.7L5.6 19z" fill="#111" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>'
+    const at = window.__pointer || { x: -400, y: -400 }
+    Object.assign(c.style, { position: 'fixed', left: '0', top: '0', zIndex: '2147483647', pointerEvents: 'none', transform: `translate(${at.x - 5}px,${at.y - 3}px)`, filter: 'drop-shadow(0 1px 2px rgba(0,0,0,.35))', willChange: 'transform' })
+    document.documentElement.appendChild(c)
+    const ring = document.createElement('div')
+    ring.id = '__click'
+    Object.assign(ring.style, { position: 'fixed', left: '0', top: '0', width: '36px', height: '36px', marginLeft: '-18px', marginTop: '-18px', borderRadius: '50%', border: '3px solid #16a34a', zIndex: '2147483646', pointerEvents: 'none', opacity: '0' })
+    document.documentElement.appendChild(ring)
+    const style = document.createElement('style')
+    style.textContent = '@keyframes __pulse{0%{opacity:0;transform:scale(1.12)}14%{opacity:1;transform:scale(1)}78%{opacity:1}100%{opacity:0}}'
+    document.documentElement.appendChild(style)
+  }
+  window.addEventListener('mousemove', (e) => { const c = document.getElementById('__cursor'); if (c) c.style.transform = `translate(${e.clientX - 5}px,${e.clientY - 3}px)` }, true)
+  window.addEventListener('mousedown', (e) => {
+    const ring = document.getElementById('__click'); if (!ring) return
+    ring.style.transition = 'none'; ring.style.transform = `translate(${e.clientX}px,${e.clientY}px) scale(.4)`; ring.style.opacity = '.9'
+    requestAnimationFrame(() => { ring.style.transition = 'transform .45s ease-out, opacity .45s ease-out'; ring.style.transform = `translate(${e.clientX}px,${e.clientY}px) scale(1.3)`; ring.style.opacity = '0' })
+  }, true)
+  // A box around a part of the page (document coordinates, so it scrolls with the page), fading in and out.
+  window.__box = (r, ms) => {
+    const d = document.createElement('div')
+    d.style.cssText = `position:absolute;left:${r.x + scrollX - 6}px;top:${r.y + scrollY - 6}px;width:${r.width + 12}px;height:${r.height + 12}px;border:3px solid #f59e0b;background:#f59e0b22;border-radius:8px;pointer-events:none;z-index:2147483640;box-shadow:0 0 0 5px #f59e0b33;animation:__pulse ${ms}ms ease both;box-sizing:border-box`
+    document.documentElement.appendChild(d)
+    setTimeout(() => d.remove(), ms + 50)
+  }
+  // The sync mark: a magenta square in the corner for a few frames, which says where the clock starts in the file.
+  window.__mark = (on) => {
+    document.getElementById('__mark')?.remove()
+    if (!on) return
+    const m = document.createElement('div'); m.id = '__mark'
+    m.style.cssText = 'position:fixed;left:0;top:0;width:44px;height:44px;background:#f0f;z-index:2147483647'
+    document.documentElement.appendChild(m)
+  }
+  make()
+  document.addEventListener('DOMContentLoaded', make)
+}
+
+async function launch(job, plan) {
+  const css = { w: plan.width / plan.scale, h: plan.height / plan.scale }
+  // Asked for here, so the job's checks (and their tests) run without a browser installed.
+  const { chromium } = require('playwright')
+  const browser = await chromium.launch({
+    headless: false,
+    env: { ...process.env, DISPLAY },
+    ignoreDefaultArgs: ['--enable-automation'],
+    args: ['--window-position=0,0', `--window-size=${Math.round(css.w)},${Math.round(css.h) + 150}`, `--force-device-scale-factor=${plan.scale}`, '--hide-scrollbars', '--disable-infobars',
+      '--no-default-browser-check', '--disable-background-networking', '--disable-component-update', '--disable-sync', '--no-first-run', '--disable-session-crashed-bubble',
+      // No connection is opened ahead of a request (a link under the pointer, a guessed next page): only checked requests reach the network.
+      '--deny-permission-prompts', '--disable-notifications', '--disable-extensions', '--mute-audio', '--dns-prefetch-disable', '--disable-features=Translate,MediaRouter,OptimizationHints,NetworkPrediction,Prerender2,NoStatePrefetch'],
+  })
+  job.browser = browser
+  const context = await browser.newContext({ viewport: null, reducedMotion: 'no-preference', acceptDownloads: false, serviceWorkers: 'block' })
+  const start = new URL(plan.url).hostname
+  // Every request is checked: public https hosts only, and the page itself stays on the site it was started on.
+  await context.route('**/*', async (route) => {
+    const request = route.request()
+    try {
+      const u = new URL(request.url())
+      const top = request.isNavigationRequest() && request.frame() === page.mainFrame()
+      if (!(await allowedUrl(u.href)) || (top && u.protocol.startsWith('http') && !sameSite(u.hostname, start))) {
+        if (top) job.blocked = u.hostname
+        return route.abort('blockedbyclient')
+      }
+      return route.continue()
+    } catch { return route.abort('blockedbyclient').catch(() => {}) }
+  })
+  await context.routeWebSocket(/.*/, async (ws) => {
+    if (await allowedUrl(ws.url())) ws.connectToServer()
+    else ws.close()
+  })
+  await context.addInitScript(pageHelpers)
+  const page = await context.newPage()
+  // A new tab would take the screen from the page being recorded.
+  context.on('page', (p) => { if (p !== page) p.close().catch(() => {}) })
+  // The address an answer really came from: a name that resolved to a public address for us and a private one for the browser stops the job.
+  page.on('response', (response) => {
+    response.serverAddr().then((addr) => { if (addr && !ALLOW_LOCAL && privateAddress(addr.ipAddress)) job.fail?.(new RecordError('DEMO_BLOCKED')) }, () => {})
+  })
+  // The page must be exactly the asked size: shrink the window by whatever the browser's own bars take, and note where the page starts.
+  const bars = await page.evaluate(() => ({ dpr: devicePixelRatio, inner: innerHeight, outer: outerHeight }))
+  const top = Math.round((bars.outer - bars.inner) * bars.dpr)
+  const cdp = await context.newCDPSession(page)
+  const { windowId } = await cdp.send('Browser.getWindowForTarget')
+  await cdp.send('Browser.setWindowBounds', { windowId, bounds: { left: 0, top: 0, width: Math.round(plan.width / bars.dpr), height: Math.round((plan.height + top) / bars.dpr) } })
+  await sleep(500)
+  return { page, top }
+}
+
+/** Captures the page's part of the screen to a file until stop() is called. */
+async function capture(job, file, plan, top) {
+  const ff = spawn('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'x11grab', '-draw_mouse', '0', '-framerate', String(FPS), '-video_size', `${plan.width}x${plan.height}`, '-i', `${DISPLAY}+0,${top}`,
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '12', '-pix_fmt', 'yuv420p', file], { stdio: ['pipe', 'ignore', 'ignore'] })
+  job.children.add(ff)
+  const exited = new Promise((res) => ff.on('exit', () => { job.children.delete(ff); res() }))
+  // The file starts to grow some seconds after the first frame, so this moment says little about the file's own
+  // clock: the mark flashed afterwards is what the edit goes by.
+  for (let i = 0; i < 100; i++) { await sleep(100); if (fs.existsSync(file) && fs.statSync(file).size > 0) break }
+  if (!fs.existsSync(file)) throw new RecordError('DEMO_FAILED')
+  return { t0: Date.now(), stop: async () => { try { ff.stdin.write('q') } catch {} await Promise.race([exited, sleep(8000)]); ff.kill('SIGKILL') } }
+}
+
+// ---- The steps
+
+const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2)
+
+function locate(page, t) {
+  if (t.by === 'css') return page.locator(t.value).first()
+  const name = t.value
+  return page.getByRole('button', { name }).or(page.getByRole('link', { name })).or(page.getByRole('tab', { name })).or(page.getByRole('menuitem', { name }))
+    .or(page.getByLabel(name)).or(page.getByPlaceholder(name)).or(page.getByText(name)).first()
+}
+
+/** Runs the scenes' steps on the narration's clock; returns the zooms asked for and how late the latest scene started. */
+async function perform(job, page, plan, clock) {
+  let mouse = { x: plan.width / plan.scale / 2, y: plan.height / plan.scale / 2 }
+  const zooms = []
+  let late = 0, lateScene = -1
+  const moveTo = async (x, y, ms = 550) => {
+    const from = { ...mouse }
+    const bend = Math.min(60, Math.hypot(x - from.x, y - from.y) * 0.12)
+    const start = Date.now()
+    // Driven by the clock, so the move takes the time it was given however long each step takes.
+    for (;;) {
+      const k = Math.min(1, (Date.now() - start) / ms), t = ease(k)
+      await page.mouse.move(from.x + (x - from.x) * t, from.y + (y - from.y) * t - Math.sin(Math.PI * t) * bend)
+      if (k >= 1) break
+      await sleep(8)
+    }
+    mouse = { x, y }
+    await page.evaluate((p) => { window.__pointer = p }, mouse).catch(() => {})
+  }
+  /** The element a step points at, in view, and its box in the page's CSS pixels. */
+  const find = async (t) => {
+    const loc = locate(page, t)
+    await loc.waitFor({ state: 'visible', timeout: STEP_TIMEOUT })
+    const seen = await loc.evaluate((el) => { const r = el.getBoundingClientRect(); return r.top >= 60 && r.bottom <= innerHeight - 60 })
+    if (!seen) {
+      await loc.evaluate((el) => el.scrollIntoView({ behavior: 'smooth', block: 'center' }))
+      await sleep(650)
+    }
+    const box = await loc.boundingBox()
+    if (!box) throw new Error('not visible')
+    return { loc, box }
+  }
+  const click = async (t) => {
+    const { box } = await find(t)
+    await moveTo(box.x + box.width / 2, box.y + box.height / 2)
+    await sleep(120)
+    await page.mouse.down(); await sleep(70); await page.mouse.up()
+    // Long enough for a page change the click starts to be asked for (and refused, when it leaves the site).
+    await sleep(150)
+  }
+  const run = async (s) => {
+    if (s.do === 'goto') {
+      const to = new URL(s.url, page.url())
+      if (!(await allowedUrl(to.href)) || !sameSite(to.hostname, new URL(plan.url).hostname)) throw new RecordError('DEMO_BLOCKED')
+      await page.goto(to.href, { waitUntil: 'load', timeout: LOAD_TIMEOUT })
+    } else if (s.do === 'click') {
+      await click(s.target)
+    } else if (s.do === 'type') {
+      if (s.target) { await click(s.target); await sleep(150) }
+      // About fifteen characters a second, and never more than four seconds for the whole of it.
+      const gap = Math.min(65, 4000 / s.text.length)
+      for (const ch of s.text) { await page.keyboard.type(ch); await sleep(gap * (0.75 + Math.random() * 0.5)) }
+      if (s.enter) { await sleep(200); await page.keyboard.press('Enter'); await sleep(150) }
+    } else if (s.do === 'highlight') {
+      const { box } = await find(s.target)
+      await page.evaluate(([r, ms]) => window.__box(r, ms), [box, Math.round(s.seconds * 1000)])
+      await sleep(400)
+    } else if (s.do === 'zoom') {
+      if (s.target) {
+        const { box } = await find(s.target)
+        // The camera looks at its middle; of something wider or taller than the zoomed picture, at where it starts
+        // (a row's words are at its left, a panel's at its top).
+        const seenW = plan.width / s.scale, seenH = plan.height / s.scale, k = plan.scale
+        zooms.push({
+          t: clock.now(), z: s.scale,
+          cx: box.width * k > seenW ? box.x * k - 24 + seenW / 2 : (box.x + box.width / 2) * k,
+          cy: box.height * k > seenH ? box.y * k - 24 + seenH / 2 : (box.y + box.height / 2) * k,
+        })
+      } else zooms.push({ t: clock.now(), z: 1 })
+      await sleep(ZOOM_SECONDS * 1000)
+    } else if (s.do === 'scroll') {
+      if (s.target) await find(s.target)
+      else { await page.evaluate((y) => window.scrollBy({ top: y, behavior: 'smooth' }), s.y); await sleep(700) }
+    } else if (s.do === 'wait') {
+      await sleep(s.seconds * 1000)
+    }
+  }
+  // The step done last: a click that leaves the site is refused a moment after it, and is the step to name.
+  let last = { scene: 0, step: 0 }
+  const left = () => { if (job.blocked) throw new RecordError('DEMO_BLOCKED', last) }
+  for (const [n, scene] of plan.scenes.entries()) {
+    const behind = await clock.at(scene.at)
+    // A scene that starts late is the one before it running over its words.
+    if (behind > late) { late = behind; lateScene = Math.max(0, n - 1) }
+    for (const [k, s] of scene.steps.entries()) {
+      if (job.error) throw job.error
+      left()
+      last = { scene: n, step: k }
+      try { await run(s) } catch (e) {
+        if (job.error) throw job.error
+        if (e instanceof RecordError) throw new RecordError(e.code, { scene: n, step: k })
+        throw new RecordError(job.blocked ? 'DEMO_BLOCKED' : s.do === 'goto' ? 'DEMO_PAGE' : 'DEMO_STEP', { scene: n, step: k })
+      }
+    }
+  }
+  const behind = await clock.at(plan.seconds)
+  left()
+  if (behind > late) { late = behind; lateScene = plan.scenes.length - 1 }
+  return { zooms, late: Math.round(late), lateScene }
+}
+
+// ---- The edit
+
+/** Where the clock starts in the file: the first frame that shows the corner mark says when the mark was drawn. */
+function clockStart(file, markAt) {
+  const raw = execFileSync('ffmpeg', ['-loglevel', 'error', '-t', '14', '-i', file, '-vf', 'crop=8:8:10:10,scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], { maxBuffer: 1 << 24 })
+  for (let i = 0; i < raw.length / 3; i++) {
+    if (raw[i * 3] > 180 && raw[i * 3 + 1] < 90 && raw[i * 3 + 2] > 180) return i / FPS + PRE - markAt / 1000
+  }
+  throw new RecordError('DEMO_FAILED')
+}
+
+/**
+ * The zooms as FFmpeg expressions for zoompan: the zoom and the point it looks at each move from one step's value to
+ * the next over ZOOM_SECONDS, eased. Done in the edit, on the recording, so the page itself is never transformed
+ * (a page's own fixed bars and pop-ups would break).
+ */
+function zoomFilter(zooms, plan) {
+  if (!zooms.length) return ''
+  const t = `(on/${FPS})`
+  const ramp = (at) => { const u = `clip((${t}-${at.toFixed(3)})/${ZOOM_SECONDS},0,1)`; return `(${u}*${u}*(3-2*${u}))` }
+  const series = (first, values) => values.reduce((expr, v, i) => {
+    const d = v - (i ? values[i - 1] : first)
+    return Math.abs(d) < 1e-6 ? expr : `${expr}${d < 0 ? '-' : '+'}${Math.abs(d).toFixed(3)}*${ramp(zooms[i].t)}`
+  }, first.toFixed(3))
+  // A zoom out keeps looking where the zoom before it looked.
+  let cx = plan.width / 2, cy = plan.height / 2
+  const xs = [], ys = []
+  for (const z of zooms) { if (z.cx !== undefined) { cx = z.cx; cy = z.cy } xs.push(cx); ys.push(cy) }
+  const zoom = series(1, zooms.map((z) => z.z))
+  const x = `max(0,min(iw-iw/zoom,${series(xs[0], xs)}-iw/zoom/2))`, y = `max(0,min(ih-ih/zoom,${series(ys[0], ys)}-ih/zoom/2))`
+  return `,zoompan=z='${zoom}':x='${x}':y='${y}':d=1:s=${plan.width}x${plan.height}:fps=${FPS}`
+}
+
+/** Records the plan into `dir/out.mp4`: exactly `seconds` long, its first frame the narration's first moment. */
+async function record(job, payload, dir) {
+  const plan = checkedPlan(payload)
+  if (!(await allowedUrl(plan.url))) throw new RecordError('DEMO_BLOCKED')
+  const failed = new Promise((_, reject) => { job.fail = (e) => { job.error ||= e; reject(e) } })
+  failed.catch(() => {})
+  const work = (async () => {
+    await startScreen(job, plan.width, plan.height)
+    const { page, top } = await launch(job, plan)
+    try {
+      await page.goto(plan.url, { waitUntil: 'load', timeout: LOAD_TIMEOUT })
+    } catch { throw new RecordError(job.blocked ? 'DEMO_BLOCKED' : 'DEMO_PAGE', { scene: 0, step: -1 }) }
+    await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {})
+    await sleep(800)
+    const raw = path.join(dir, 'raw.mkv')
+    const cap = await capture(job, raw, plan, top)
+    await sleep(350)
+    await page.evaluate(() => window.__mark(true))
+    const markAt = Date.now() - cap.t0
+    await sleep(260)
+    await page.evaluate(() => window.__mark(false))
+    const base = cap.t0 + PRE * 1000
+    const clock = {
+      now: () => (Date.now() - base) / 1000,
+      /** Waits until the narration is `n` seconds in; answers how many milliseconds late that moment already is. */
+      at: async (n) => { const d = base + n * 1000 - Date.now(); if (d > 0) await sleep(d); return Math.max(0, -d) },
+    }
+    const done = await perform(job, page, plan, clock)
+    await sleep(600)
+    await cap.stop()
+    await job.browser.close().catch(() => {})
+    const start = clockStart(raw, markAt)
+    const out = path.join(dir, 'out.mp4')
+    // A recording that ends a moment early holds its last frame, so the file is never shorter than the voice.
+    execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-ss', start.toFixed(3), '-i', raw, '-vf',
+      `fps=${FPS},setpts=PTS-STARTPTS${zoomFilter(done.zooms, plan)},tpad=stop_mode=clone:stop_duration=3,format=yuv420p,setsar=1`,
+      '-t', plan.seconds.toFixed(3), '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-r', String(FPS), '-movflags', '+faststart', out], { stdio: 'ignore', timeout: 600000 })
+    fs.rmSync(raw, { force: true })
+    return { file: out, duration: plan.seconds, width: plan.width, height: plan.height, late: done.late, lateScene: done.lateScene }
+  })()
+  try { return await Promise.race([work, failed]) } finally { stop(job) }
+}
+
+/** Ends everything a job started: the browser, the capture and the screen. */
+function stop(job) {
+  job.browser?.close().catch(() => {})
+  for (const child of job.children) { try { child.kill('SIGKILL') } catch {} }
+  job.children.clear()
+}
+
+module.exports = { record, stop, checkedPlan, allowedUrl, privateAddress, sameSite, zoomFilter, RecordError, MAX_SECONDS }

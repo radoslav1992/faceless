@@ -47,9 +47,19 @@
   // Three renderers, each running one job at a time (server/renderer.ts).
   "containers": [
     { "class_name": "MediaRenderer", "image": "./renderer/Dockerfile", "max_instances": 3, "instance_type": "standard-2" },
+    // Two demo recorders (server/recorder.ts): a headed browser and a screen capture in real time need the cores.
+    { "class_name": "DemoRecorder", "image": "./recorder/Dockerfile", "max_instances": 2, "instance_type": "standard-4" },
   ],
-  "durable_objects": { "bindings": [{ "name": "MEDIA_RENDERER", "class_name": "MediaRenderer" }] },
-  "migrations": [{ "tag": "renderer-v1", "new_sqlite_classes": ["MediaRenderer"] }],
+  "durable_objects": {
+    "bindings": [
+      { "name": "MEDIA_RENDERER", "class_name": "MediaRenderer" },
+      { "name": "DEMO_RECORDER", "class_name": "DemoRecorder" },
+    ],
+  },
+  "migrations": [
+    { "tag": "renderer-v1", "new_sqlite_classes": ["MediaRenderer"] },
+    { "tag": "recorder-v1", "new_sqlite_classes": ["DemoRecorder"] },
+  ],
   "workflows": [
     { "name": "faceless-content", "binding": "CONTENT", "class_name": "ContentGeneration" },
     { "name": "faceless-publish", "binding": "PUBLISH", "class_name": "Publication" },

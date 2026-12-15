@@ -5,7 +5,7 @@ import type { MusicMood } from "./series";
 // and drawn; a template is a ready-made starting point (a niche and its look) people pick in Create, for a series or on
 // the public tool pages. `brief` goes to the script writer as data about the video, never as the owner's instructions.
 
-export const videoKinds = ["story", "pov", "mashup", "script", "backdrop", "ad"] as const;
+export const videoKinds = ["story", "pov", "mashup", "script", "backdrop", "ad", "demo"] as const;
 export type VideoKind = (typeof videoKinds)[number];
 export const kindInfo: Record<VideoKind, { name: string; short: string }> = {
   story: { name: "AI story", short: "A narrated story with a new AI picture for every sentence." },
@@ -14,6 +14,7 @@ export const kindInfo: Record<VideoKind, { name: string; short: string }> = {
   script: { name: "Text to video", short: "Your own words, narrated and illustrated scene by scene." },
   backdrop: { name: "Storytime", short: "A title card, then the story narrated over a looping background clip." },
   ad: { name: "Product ad", short: "A short ad filmed from photos of your product, with a voiceover." },
+  demo: { name: "Product demo", short: "Your web app recorded while it is used, with your narration." },
 };
 
 export const categories = [
@@ -26,6 +27,7 @@ export const categories = [
   { id: "holidays", name: "Holidays" },
   { id: "ads", name: "Ads" },
   { id: "presenter", name: "AI presenter" },
+  { id: "demos", name: "Product demos" },
 ] as const;
 export type CategoryId = (typeof categories)[number]["id"];
 
@@ -224,6 +226,13 @@ export const templates = {
     examples: ["Three mistakes people make when they buy their first home", "Why our bakery bakes at night, in the baker's own words", "What I wish I knew before my first job interview"],
     style: "cinematic", voice: "sarah", seconds: 45, music: "none",
   },
+  // A product demo (shared/demo.ts): the owner's web app, recorded in a browser while their narration is said.
+  demo: {
+    name: "Product demo", category: "demos", kind: "demo", short: "Your web app, recorded while it is used", test: true,
+    brief: "A short tutorial of the owner's web app: what it is for in one line, then one thing done step by step, saying what the viewer sees, and a closing line with where to try it.",
+    examples: ["Here is how to add your first task in Tiny Tasks. Tap the box and type what needs doing. Press Add task, and it is on your list. Try it free at tinytasks.app."],
+    style: "cinematic", voice: "george", seconds: 60, music: "upbeat",
+  },
   custom: {
     name: "Your own topic", category: "stories", kind: "story", short: "Describe the videos you want",
     brief: "Videos about the owner's topic, described in the prompt.",
@@ -243,10 +252,10 @@ export const isPresenter = (id: string) => isTemplate(id) && !!(templates[id] as
 export const openTemplateIds = templateIds.filter((id) => !isTest(id) && !isPresenter(id));
 /** The categories that have a style everyone can use. */
 export const openCategories = categories.filter((c) => openTemplateIds.some((id) => templates[id].category === c.id));
-/** Templates a series can run on (every one but a script, which needs the owner's words each time, an ad, its product's photos, and an avatar video). */
-export const seriesTemplates = templateIds.filter((id) => templates[id].kind !== "script" && templates[id].kind !== "ad" && !isPresenter(id));
-/** Templates the public API and MCP server make videos from: a product ad needs photos, which they do not take. */
-export const apiTemplateIds = templateIds.filter((id) => templates[id].kind !== "ad" && !isPresenter(id));
+/** Templates a series can run on (every one but a script, which needs the owner's words each time, an ad, its product's photos, a demo, its steps, and an avatar video). */
+export const seriesTemplates = templateIds.filter((id) => templates[id].kind !== "script" && templates[id].kind !== "ad" && templates[id].kind !== "demo" && !isPresenter(id));
+/** Templates the public API and MCP server make videos from: a product ad needs photos and a demo its steps, which they do not take. */
+export const apiTemplateIds = templateIds.filter((id) => templates[id].kind !== "ad" && templates[id].kind !== "demo" && !isPresenter(id));
 /** The public tool pages. */
 export const tools = templateIds.filter((id) => !!(templates[id] as Template).tool).map((id) => ({ id, ...(templates[id] as Template).tool! }));
 export const toolBySlug = (slug: string) => tools.find((t) => t.slug === slug);
