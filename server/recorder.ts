@@ -105,3 +105,46 @@ export const recordFailures: Record<string, string> = {
   DEMO_FAILED: "The app couldn't be recorded. Try again.",
   DEMO_UNAVAILABLE: "The recorder didn't answer. Try again in a few minutes.",
 };
+
+/** What a page shows, as the recorder read it (recorder/record.cjs pageOutline): the page's own words, so data, never instructions. */
+export type PageOutline = {
+  path: string; title: string; headings: string[]; buttons: { text: string }[]; links: { text: string; to: string }[];
+  fields: { label: string; kind: string }[]; text: string;
+};
+/** A look at a site, or a rehearsal of written steps on it: the two jobs of writing a demo, on one recorder (`session`). */
+export type SessionPayload = { id: string; session: string; operation: "inspect" | "rehearse"; url: string; width: number; height: number; scale: number; seconds?: number; scenes?: RecordPayload["scenes"] };
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/**
+ * Runs a session's job while the person waits (writing a demo's draft): handed to the session's recorder (`slot`),
+ * else a free one, and asked about every two seconds until it ends or `ms` pass. The recorder is kept for the
+ * session's next job (`keep`), or let go.
+ */
+export async function sessionJob(e: Env, payload: SessionPayload, slot: number | null, ms: number, keep: boolean): Promise<{ slot: number; status: RecordStatus & { meta?: any } }> {
+  if (!e.DEMO_RECORDER) throw new Error("DEMO_UNAVAILABLE");
+  const until = Date.now() + ms;
+  let held: number | null = null;
+  try {
+    // A recorder that is starting, or still letting go of its last job, is asked again.
+    while (held === null) {
+      for (let n = 0; n < RECORDERS && held === null; n++) {
+        const at = slot ?? (hashSlot(payload.id) + n) % RECORDERS;
+        const r = await container(e, at).fetch("http://recorder/jobs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }).catch(() => null);
+        if (r?.ok) held = at;
+        else await r?.body?.cancel().catch(() => {});
+        if (slot !== null) break;
+      }
+      if (held === null) {
+        if (Date.now() > until - 4000) throw new Error("DEMO_UNAVAILABLE");
+        await pause(2500);
+      }
+    }
+    for (;;) {
+      const status = await recordingStatus(e, held, payload.id);
+      if (status.status !== "running") return { slot: held, status };
+      if (Date.now() > until) throw new Error("DEMO_TIMEOUT");
+      await pause(2000);
+    }
+  } finally {
+    if (held !== null) await container(e, held).fetch(`http://recorder/jobs/${payload.id}${keep ? "?keep=1" : ""}`, { method: "DELETE" }).then((r) => r.body?.cancel(), () => {});
+  }
+}

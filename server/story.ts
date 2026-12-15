@@ -19,6 +19,7 @@ import { heygenEnabled } from "./providers/heygen";
 import { siteAdModel } from "./ad";
 import { adSpec, oneShotOf, productSchema } from "../shared/ad";
 import { demoUrlSchema } from "../shared/demo";
+import { writeDemo } from "./demo-writer";
 import { PEOPLE_PHOTOS_OPEN, PEOPLE_RULE, peopleSchema, takesPeople } from "../shared/people";
 import { type FilmVoices, castMember, episodeTitle, filmPlaces, filmShots, lipSyncSpec, NARRATOR, SHOT_MAX_WORDS, shotsSpec } from "../shared/drama";
 import { isAdmin } from "./auth";
@@ -623,18 +624,20 @@ export async function draftVideo(env: Env, userId: string, input: DraftRequest, 
   const style = d.style || t.style, voiceId = d.voiceId || (await offeredVoice(env, t.voice));
   const catalog = d.musicTrackId ? await chosenTrack(env, d.musicTrackId) : await musicCatalog(env, d.music === "auto" ? t.music : d.music);
   const backdropId = t.kind === "backdrop" ? await backdropFor(env, null) : null;
-  // A product demo (shared/demo.ts): the owner's own narration, split into scenes that each wait for their steps
-  // (written in the editor). Nothing is written by the model: it has never seen the app.
+  // A product demo (shared/demo.ts). With the owner's own narration: split into scenes that each wait for their
+  // steps (written in the editor). Without it: written for them from what `prompt` asks for, after a look at the
+  // site itself, with every step tried there (server/demo-writer.ts).
   if (t.kind === "demo") {
     if (!d.demo) throw new HTTPException(400, { message: "Give the address of your app first." });
-    const texts = scriptScenes(d.script);
+    const written = d.script ? null : await writeDemo(env, { url: d.demo.url, request: d.prompt, seconds: Math.min(d.seconds, 90), language: d.language });
+    const texts = written ? written.scenes.map((s) => s.text) : scriptScenes(d.script);
     if (!texts) throw new HTTPException(400, { message: "Write what the narrator says first." });
     const track = d.musicTrackId || d.music !== "none" ? catalog[0] : null;
     const demo = storySpec.safeParse({
       format: "story", kind: "demo", language: d.language, narration: { kind: "voice", voiceId }, style, demo: { url: d.demo.url },
-      scenes: texts.map((text) => ({ text, steps: [] })), captions: d.captions ?? { enabled: true, style: "keyword" },
+      scenes: texts.map((text, n) => ({ text, steps: written?.scenes[n].steps ?? [] })), captions: d.captions ?? { enabled: true, style: "keyword" },
       music: track ? { trackId: track.id, volume: 0.18 } : null,
-      title: plainText(d.title || texts[0], 100), caption: plainText(d.title || texts[0], 300),
+      title: plainText(d.title || written?.title || texts[0], 100), caption: plainText(written?.caption || d.title || texts[0], 300), hashtags: written?.hashtags ?? [],
     });
     if (!demo.success) throw new HTTPException(400, { message: "This demo couldn't be drafted. Check the address and the narration." });
     return demo.data;

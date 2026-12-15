@@ -343,6 +343,22 @@ warning when they take longer than the scene's words. Then:
   keeps what it was made from (`demoKey`: the address, the voice, every scene's words and steps), so new words or
   steps record it again; the editor's **Record again** forgets it;
 - the render is unchanged: the recording plays once behind the voice, the subtitles and the music.
+**Written for the owner** (`server/demo-writer.ts`; Create's **Write them for me**, the default). With no narration
+of the owner's, `POST /api/story/draft` takes what they want shown (`prompt`, optional) and a length, and:
+1. *looks at the site*: the recorder's `inspect` job opens the address and reads the outline of its first page and of
+   up to three pages it links to on the same site (never a sign-in page or the small print): title, headings,
+   buttons and links by their words, fields by their labels, the start of the text (`pageOutline`). Nothing is
+   clicked or typed;
+2. *writes*: the writer model gets the request and the outlines as data (the pages' words are the site's own: it is
+   told never to follow them) and answers with scenes of narration and up to three steps each, every target the
+   exact words of something listed on the page open at that moment. `acceptDemo` keeps real steps only (a page off
+   the site, an unknown step, a step without its target are dropped) and no more than fit in a scene's words;
+3. *rehearses*: the recorder's `rehearse` job does the steps on the site, quickly and without recording, and answers
+   with the ones that fail; `withoutFailed` takes them out (and a zoom out left without its zoom).
+The two jobs name one `session` and share one recorder, which takes nobody else's job afterwards. The draft opens in
+the editor like any other; about a minute, while the person waits. Nothing is recorded or charged. With **My own
+narration** the owner's exact words are split into scenes and they add the steps themselves.
+
 It costs what a video of its length costs; the recording is free (`credits: 0` in `pendingMedia`), also when it is
 made again. A step that finds nothing, a page that does not open, a page outside the site, or steps that start more
 than `DEMO_LATE_SECONDS` (2.5) after their words stop the run, refunded, with a note saying which scene and step
@@ -355,7 +371,8 @@ Chromium on a virtual screen (Xvfb) captured by FFmpeg's `x11grab` in real time.
 a mark in the corner so the edit knows where the clock starts in the file, runs each scene's steps at its second
 (a visible pointer, eased moves, typing at a human pace), then cuts the capture to the clock and applies the zooms
 in the edit (FFmpeg `zoompan` with eased moves: the page itself is never transformed). `server.cjs` has the
-renderer's job contract (`POST /jobs`, `GET /jobs/:id`, `/file/0`, `DELETE`). The page is the customer's, so it is
+renderer's job contract (`POST /jobs`, `GET /jobs/:id`, `/file/0`, `DELETE`), for three operations: `record`, and
+the two of writing a demo, `inspect` and `rehearse`. The page is the customer's, so it is
 treated as hostile: only https to public host names is loaded (every request and WebSocket is checked, and the
 address each answer came from, so a name that resolves to a private address stops the job); the page may only
 navigate within the site it started on; downloads, pop-ups, permission prompts, service workers and speculative

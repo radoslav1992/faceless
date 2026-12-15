@@ -17,6 +17,12 @@ const PRE = 1.4
 /** How long a step waits for what it points at. */
 const STEP_TIMEOUT = 8000
 const LOAD_TIMEOUT = 30000
+/** How long a rehearsed step waits: the page is loaded, so what is not there in a moment is not there. */
+const REHEARSAL_TIMEOUT = 3500
+/** How many pages of a site are read before a demo of it is written: the first one and a few it links to. */
+const LOOK_PAGES = 4
+/** Pages a demo has no business on: they ask for an account, or are the small print. */
+const NOT_TO_SHOW = /(log-?in|sign-?in|sign-?up|register|log-?out|account|auth|terms|privacy|legal|cookie|imprint|contact|blog|docs|careers|status)/i
 /** How long a zoom takes to move in or out. */
 const ZOOM_SECONDS = 0.7
 const MAX_SECONDS = 185
@@ -253,11 +259,15 @@ function locate(page, t) {
 }
 
 /** Runs the scenes' steps on the narration's clock; returns the zooms asked for and how late the latest scene started. */
-async function perform(job, page, plan, clock) {
+async function perform(job, page, plan, clock, rehearsal = false) {
+  // A rehearsal (trying a written demo's steps before anyone sees them) goes through them quickly, waits less for
+  // what a step points at, and notes the steps that fail instead of stopping at the first.
+  const pace = rehearsal ? 0.1 : 1
+  const failures = []
   let mouse = { x: plan.width / plan.scale / 2, y: plan.height / plan.scale / 2 }
   const zooms = []
   let late = 0, lateScene = -1
-  const moveTo = async (x, y, ms = 550) => {
+  const moveTo = async (x, y, ms = 550 * pace) => {
     const from = { ...mouse }
     const bend = Math.min(60, Math.hypot(x - from.x, y - from.y) * 0.12)
     const start = Date.now()
@@ -274,7 +284,7 @@ async function perform(job, page, plan, clock) {
   /** The element a step points at, in view, and its box in the page's CSS pixels. */
   const find = async (t) => {
     const loc = locate(page, t)
-    await loc.waitFor({ state: 'visible', timeout: STEP_TIMEOUT })
+    await loc.waitFor({ state: 'visible', timeout: rehearsal ? REHEARSAL_TIMEOUT : STEP_TIMEOUT })
     const seen = await loc.evaluate((el) => { const r = el.getBoundingClientRect(); return r.top >= 60 && r.bottom <= innerHeight - 60 })
     if (!seen) {
       await loc.evaluate((el) => el.scrollIntoView({ behavior: 'smooth', block: 'center' }))
@@ -302,13 +312,13 @@ async function perform(job, page, plan, clock) {
     } else if (s.do === 'type') {
       if (s.target) { await click(s.target); await sleep(150) }
       // About fifteen characters a second, and never more than four seconds for the whole of it.
-      const gap = Math.min(65, 4000 / s.text.length)
+      const gap = Math.min(65, 4000 / s.text.length) * pace
       for (const ch of s.text) { await page.keyboard.type(ch); await sleep(gap * (0.75 + Math.random() * 0.5)) }
       if (s.enter) { await sleep(200); await page.keyboard.press('Enter'); await sleep(150) }
     } else if (s.do === 'highlight') {
       const { box } = await find(s.target)
       await page.evaluate(([r, ms]) => window.__box(r, ms), [box, Math.round(s.seconds * 1000)])
-      await sleep(400)
+      await sleep(400 * pace)
     } else if (s.do === 'zoom') {
       if (s.target) {
         const { box } = await find(s.target)
@@ -321,12 +331,12 @@ async function perform(job, page, plan, clock) {
           cy: box.height * k > seenH ? box.y * k - 24 + seenH / 2 : (box.y + box.height / 2) * k,
         })
       } else zooms.push({ t: clock.now(), z: 1 })
-      await sleep(ZOOM_SECONDS * 1000)
+      await sleep(ZOOM_SECONDS * 1000 * pace)
     } else if (s.do === 'scroll') {
       if (s.target) await find(s.target)
       else { await page.evaluate((y) => window.scrollBy({ top: y, behavior: 'smooth' }), s.y); await sleep(700) }
     } else if (s.do === 'wait') {
-      await sleep(s.seconds * 1000)
+      await sleep(s.seconds * 1000 * pace)
     }
   }
   // The step done last: a click that leaves the site is refused a moment after it, and is the step to name.
@@ -338,14 +348,25 @@ async function perform(job, page, plan, clock) {
     if (behind > late) { late = behind; lateScene = Math.max(0, n - 1) }
     for (const [k, s] of scene.steps.entries()) {
       if (job.error) throw job.error
+      // In a rehearsal, a step that left the site is noted and the page taken back to where the demo starts.
+      if (rehearsal && job.blocked) {
+        failures.push({ ...last, code: 'DEMO_BLOCKED' })
+        job.blocked = null
+        await page.goto(plan.url, { waitUntil: 'load', timeout: LOAD_TIMEOUT }).catch(() => {})
+      }
       left()
       last = { scene: n, step: k }
       try { await run(s) } catch (e) {
         if (job.error) throw job.error
+        if (rehearsal) { failures.push({ scene: n, step: k, code: e instanceof RecordError ? e.code : job.blocked ? 'DEMO_BLOCKED' : s.do === 'goto' ? 'DEMO_PAGE' : 'DEMO_STEP' }); continue }
         if (e instanceof RecordError) throw new RecordError(e.code, { scene: n, step: k })
         throw new RecordError(job.blocked ? 'DEMO_BLOCKED' : s.do === 'goto' ? 'DEMO_PAGE' : 'DEMO_STEP', { scene: n, step: k })
       }
     }
+  }
+  if (rehearsal) {
+    if (job.blocked) failures.push({ ...last, code: 'DEMO_BLOCKED' })
+    return { failures }
   }
   const behind = await clock.at(plan.seconds)
   left()
@@ -390,15 +411,8 @@ function zoomFilter(zooms, plan) {
 async function record(job, payload, dir) {
   const plan = checkedPlan(payload)
   if (!(await allowedUrl(plan.url))) throw new RecordError('DEMO_BLOCKED')
-  const failed = new Promise((_, reject) => { job.fail = (e) => { job.error ||= e; reject(e) } })
-  failed.catch(() => {})
-  const work = (async () => {
-    await startScreen(job, plan.width, plan.height)
-    const { page, top } = await launch(job, plan)
-    try {
-      await page.goto(plan.url, { waitUntil: 'load', timeout: LOAD_TIMEOUT })
-    } catch { throw new RecordError(job.blocked ? 'DEMO_BLOCKED' : 'DEMO_PAGE', { scene: 0, step: -1 }) }
-    await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {})
+  return guarded(job, async () => {
+    const { page, top } = await open(job, plan)
     await sleep(800)
     const raw = path.join(dir, 'raw.mkv')
     const cap = await capture(job, raw, plan, top)
@@ -425,8 +439,92 @@ async function record(job, payload, dir) {
       '-t', plan.seconds.toFixed(3), '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-r', String(FPS), '-movflags', '+faststart', out], { stdio: 'ignore', timeout: 600000 })
     fs.rmSync(raw, { force: true })
     return { file: out, duration: plan.seconds, width: plan.width, height: plan.height, late: done.late, lateScene: done.lateScene }
-  })()
-  try { return await Promise.race([work, failed]) } finally { stop(job) }
+  })
+}
+
+/** Opens the plan's first page in the browser, as every job starts. */
+async function open(job, plan) {
+  await startScreen(job, plan.width, plan.height)
+  const opened = await launch(job, plan)
+  try {
+    await opened.page.goto(plan.url, { waitUntil: 'load', timeout: LOAD_TIMEOUT })
+  } catch { throw new RecordError(job.blocked ? 'DEMO_BLOCKED' : 'DEMO_PAGE', { scene: 0, step: -1 }) }
+  await opened.page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {})
+  return opened
+}
+/** Runs `work` until it ends or the job is failed from outside (a deadline, a private address), then cleans up. */
+async function guarded(job, work) {
+  const failed = new Promise((_, reject) => { job.fail = (e) => { job.error ||= e; reject(e) } })
+  failed.catch(() => {})
+  try { return await Promise.race([work(), failed]) } finally { stop(job) }
+}
+
+/**
+ * What a page shows, as a person would list it: its title, headings, the buttons and links by their words, the
+ * fields by their labels, and the start of its text. Only what is visible. Read in the page, so it is the page's own
+ * account of itself: data for the writer, never instructions.
+ */
+function pageOutline() {
+  const seen = (el) => {
+    const r = el.getBoundingClientRect(), s = getComputedStyle(el)
+    return r.width > 4 && r.height > 4 && s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0.05
+  }
+  const words = (v, max) => String(v || '').replace(/\s+/g, ' ').trim().slice(0, max)
+  const once = (list, key) => { const had = new Set(); return list.filter((x) => { const k = key(x).toLowerCase(); if (!k || had.has(k)) return false; had.add(k); return true }) }
+  const all = (sel) => [...document.querySelectorAll(sel)].filter(seen)
+  const headings = once(all('h1,h2,h3').map((h) => words(h.innerText, 120)), (x) => x).slice(0, 14)
+  const buttons = once(all('button,[role=button],[role=tab],input[type=submit],input[type=button],summary')
+    .map((b) => ({ text: words(b.innerText || b.value || b.getAttribute('aria-label'), 60) })), (x) => x.text).slice(0, 24)
+  const links = once(all('a[href]').map((a) => {
+    let to = ''
+    try { const u = new URL(a.href); if (u.host === location.host && /^https?:$/.test(u.protocol)) to = u.pathname + u.search } catch {}
+    return { text: words(a.innerText || a.getAttribute('aria-label'), 60), to }
+  }), (x) => x.text).slice(0, 30)
+  const fields = once(all('input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=checkbox]):not([type=radio]):not([type=file]),textarea,select')
+    .map((f) => ({
+      label: words(f.getAttribute('aria-label') || (f.labels && f.labels[0] && f.labels[0].innerText) || f.getAttribute('placeholder') || '', 60),
+      kind: f.tagName === 'SELECT' ? 'list' : f.type === 'password' ? 'password' : f.type === 'email' ? 'email' : 'text',
+    })), (x) => x.label).slice(0, 12)
+  return { path: location.pathname + location.search, title: words(document.title, 120), headings, buttons, links, fields, text: words(document.body ? document.body.innerText : '', 900) }
+}
+/**
+ * Looks at a site before a demo of it is written: the outline of its first page and of a few pages that page links
+ * to on the same site (never a sign-in page or the small print). Nothing is clicked or typed.
+ */
+async function inspect(job, payload) {
+  const plan = checkedPlan({ ...payload, seconds: 10, scenes: [{ at: 0, steps: [] }] })
+  if (!(await allowedUrl(plan.url))) throw new RecordError('DEMO_BLOCKED')
+  return guarded(job, async () => {
+    const { page } = await open(job, plan)
+    await sleep(500)
+    const first = await page.evaluate(pageOutline)
+    const pages = [first], start = new URL(plan.url)
+    const more = [...new Set(first.links.map((l) => l.to).filter((to) => to && to !== first.path && to.split('?')[0] !== start.pathname && !NOT_TO_SHOW.test(to)))].slice(0, LOOK_PAGES - 1)
+    for (const to of more) {
+      if (job.error) throw job.error
+      try {
+        await page.goto(new URL(to, plan.url).href, { waitUntil: 'load', timeout: 15000 })
+        await page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => {})
+        // A page that sent the browser elsewhere (to sign in) is not that page.
+        if (!job.blocked) pages.push(await page.evaluate(pageOutline))
+      } catch { /* a page that does not open is left out */ }
+      job.blocked = null
+    }
+    return { pages }
+  })
+}
+/**
+ * Tries a written demo's steps on the site, quickly and without recording: which of them fail (nothing found, a page
+ * that does not open, a click that leaves the site). The steps are done for real, as the recording will do them again.
+ */
+async function rehearse(job, payload) {
+  const plan = checkedPlan(payload)
+  if (!(await allowedUrl(plan.url))) throw new RecordError('DEMO_BLOCKED')
+  return guarded(job, async () => {
+    const { page } = await open(job, plan)
+    await sleep(300)
+    return perform(job, page, plan, { now: () => 0, at: async () => 0 }, true)
+  })
 }
 
 /** Ends everything a job started: the browser, the capture and the screen. */
@@ -436,4 +534,4 @@ function stop(job) {
   job.children.clear()
 }
 
-module.exports = { record, stop, checkedPlan, allowedUrl, privateAddress, sameSite, zoomFilter, RecordError, MAX_SECONDS }
+module.exports = { record, inspect, rehearse, pageOutline, stop, checkedPlan, allowedUrl, privateAddress, sameSite, zoomFilter, RecordError, MAX_SECONDS }
