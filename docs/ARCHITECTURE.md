@@ -379,7 +379,21 @@ navigate within the site it started on; downloads, pop-ups, permission prompts, 
 connections are off; the container is given no variables, secrets or links to anyone's files; and it records one
 job and exits, so the next job starts on a fresh machine. Not in it yet: signing in (stored logins), proof that the
 site is the customer's own (needed before this opens to customers), a wide 1920 × 1080 cut and regular YouTube
-uploads, title cards, several shots with cuts, drag and drop.
+uploads, several shots with cuts, drag and drop.
+
+**Title cards** (`cards` of the `demo`, `shared/demo.ts`). An intro card lies over the recording while the first
+scene's words are said and an outro card while the last scene's are (`demoCardScenes`: a scene between them must
+show the app, so two scenes carry one card and three both); their scenes do no steps. A card is a title and a line
+on one colour under one logo. Written for the owner, they are the writer's words (`intro`, `outro` of its answer)
+on the site's own look: the recorder's `inspect` job also reads the site's name, its colour (`theme-color`, else the
+page's background) and its icon (the apple-touch-icon or the largest icon it links to, fetched only from a public
+https address and drawn by the browser into a 256-pixel PNG of ours, so nothing of the site's file is passed on);
+`keepLogo` keeps that PNG as one of the owner's pictures, once per site. In the editor (**The app → Title cards**)
+the owner switches each card on or off, changes its words and the colour, and chooses another logo from their files
+or uploads one (PNG, JPG or WebP, under 1.5 MB: it goes to the recorder with the job, as a data URL, read when the
+job is handed over). The recorder draws each card as a picture in a browser of its own (plain words, no script, no
+network) and lays it over the recording in the edit, fading out of the intro and into the outro with a whoosh. The
+cards are part of `demoKey`: changing one records again, free.
 
 **The recording's sounds** (`soundTrack` in `recorder/record.cjs`, the files in `recorder/sounds/`: made with
 ElevenLabs for the Cell by Cell lesson videos). The recorder notes every key typed, click, highlight and camera move

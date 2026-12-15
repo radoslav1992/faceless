@@ -1,8 +1,10 @@
 import { HTTPException } from "hono/http-exception";
 import type { Env } from "./types";
 import { aiJson, clean, writerModel } from "./ai";
-import { recordFailures, recorderEnabled, sessionJob, type PageOutline } from "./recorder";
-import { DEMO_FRAME, demoPageOnSite, demoStepPayload, demoStepSeconds, type DemoStep } from "../shared/demo";
+import { recordFailures, recorderEnabled, sessionJob, type PageOutline, type SiteBrand } from "./recorder";
+import { DEMO_CARD_COLOR, DEMO_FRAME, DEMO_LOGO_BYTES, demoCardScenes, demoPageOnSite, demoStepPayload, demoStepSeconds, type DemoCard, type DemoStep } from "../shared/demo";
+import { mediaKey } from "./storage";
+import { now, uid } from "./types";
 import { speechSeconds } from "../shared/credits";
 import { languageName, type LanguageCode } from "../shared/series";
 
@@ -25,9 +27,11 @@ const outlineForWriter = (p: PageOutline) => ({
 });
 
 const demoJson = {
-  type: "object", additionalProperties: false, required: ["title", "caption", "hashtags", "scenes"],
+  type: "object", additionalProperties: false, required: ["title", "caption", "hashtags", "intro", "outro", "scenes"],
   properties: {
     title: { type: "string" }, caption: { type: "string" }, hashtags: { type: "array", maxItems: 6, items: { type: "string" } },
+    intro: { type: "object", additionalProperties: false, required: ["title", "line"], properties: { title: { type: "string" }, line: { type: "string" } } },
+    outro: { type: "object", additionalProperties: false, required: ["title", "line"], properties: { title: { type: "string" }, line: { type: "string" } } },
     scenes: {
       type: "array", minItems: 3, maxItems: MAX_SCENES,
       items: {
@@ -61,11 +65,12 @@ const instructions = (seconds: number, language: string) => [
   "The page open in scene 1 is the first of `pages`. After `open`, or after a `click` on a link whose `opens` names another page, that page is open: use only its targets from then on. Do not click a link that opens nothing listed.",
   "Prefer highlight, zoom and scroll: they always work and show the page well. Click or type only when the owner asked to show that action, or when it is the plain point of the page. Never click or fill in anything that signs in, signs up, pays, sends, deletes or needs an account; never type into a password or email field; never type personal details.",
   "After a zoom, zoom out within the next two scenes, and always before a click, a scroll or opening a page. Scroll to something below the top of the page before highlighting it. Vary the steps: not the same thing highlighted twice.",
+  "The video opens and closes on a title card. Scene 1 is said over the intro card and the last scene over the outro card: the app is not seen during them, so those two scenes have no steps, and the scenes between them show the app. `intro`: `title` is what the video shows in 3 to 7 words, `line` a short second line (the app's name, or 'in 30 seconds'). `outro`: `title` is the call to action in 2 to 6 words, `line` the site's address without https://. In the narration's language, no emojis.",
   "title: what the video shows in at most 70 characters. caption: one or two sentences for the post. hashtags: up to 5, without spaces.",
   "Return ONLY JSON.",
 ].join(" ");
 
-type Written = { title: string; caption: string; hashtags: string[]; scenes: { text: string; steps: DemoStep[] }[] };
+type Written = { title: string; caption: string; hashtags: string[]; scenes: { text: string; steps: DemoStep[] }[]; intro?: DemoCard; outro?: DemoCard; brand?: SiteBrand | null };
 /** A step as the writer gave it, as a step of the spec; null when it is not one (no target, a page off the site). */
 function acceptStep(raw: any, start: string): DemoStep | null {
   const target = said(raw?.target, 200), by = { by: "text" as const, value: target };
@@ -85,7 +90,7 @@ function acceptStep(raw: any, start: string): DemoStep | null {
  * words leave time for (the last ones go: the picture must not trail the voice). Null with fewer than two scenes.
  */
 export function acceptDemo(answer: unknown, start: string): Written | null {
-  const a = answer as { title?: unknown; caption?: unknown; hashtags?: unknown; scenes?: unknown };
+  const a = answer as { title?: unknown; caption?: unknown; hashtags?: unknown; scenes?: unknown; intro?: unknown; outro?: unknown };
   const scenes = (Array.isArray(a?.scenes) ? a.scenes : []).slice(0, MAX_SCENES).flatMap((s: any) => {
     const text = said(s?.text, 400);
     if (text.length < 3) return [];
@@ -94,8 +99,13 @@ export function acceptDemo(answer: unknown, start: string): Written | null {
     return [{ text, steps }];
   });
   if (scenes.length < 2) return null;
+  // The title cards, and nothing done on the page under them (shared/demo.ts demoCardScenes).
+  const card = (c: any): DemoCard | undefined => { const title = said(c?.title, 100); return title ? { title, line: said(c?.line, 160) } : undefined; };
+  const intro = card(a.intro), outro = card(a.outro), shown = demoCardScenes({ color: "#000000", intro, outro }, scenes.length);
+  if (shown.intro) scenes[0].steps = [];
+  if (shown.outro) scenes[scenes.length - 1].steps = [];
   const hashtags = (Array.isArray(a.hashtags) ? a.hashtags : []).map((h) => String(h).replace(/[^\p{L}\p{N}_#]/gu, "")).filter((h) => /^#?[\p{L}\p{N}_]{1,60}$/u.test(h)).slice(0, 5);
-  return { title: said(a.title, 100) || scenes[0].text.slice(0, 100), caption: said(a.caption, 300), hashtags, scenes };
+  return { title: said(a.title, 100) || scenes[0].text.slice(0, 100), caption: said(a.caption, 300), hashtags, scenes, ...(intro && { intro }), ...(outro && { outro }) };
 }
 /** Scenes without the steps a rehearsal saw fail. A camera left zoomed in by a step that went is brought back out. */
 export function withoutFailed(scenes: Written["scenes"], failures: { scene: number; step: number }[]): Written["scenes"] {
@@ -151,5 +161,32 @@ export async function writeDemo(env: Env, d: { url: string; request: string; sec
   } catch (e) {
     console.warn("Demo rehearsal not held", { code: code(e) });
   }
+  // The site's own look, for the cards: its colour and its icon.
+  const brand = looked.status.meta?.brand as SiteBrand | null | undefined;
+  written.brand = brand && typeof brand === "object" ? {
+    name: said(brand.name, 80), color: /^#[0-9a-f]{6}$/i.test(String(brand.color)) ? String(brand.color).toLowerCase() : DEMO_CARD_COLOR,
+    logo: typeof brand.logo === "string" && /^[A-Za-z0-9+/=]{100,2000000}$/.test(brand.logo) ? brand.logo : null,
+  } : null;
   return written;
+}
+/**
+ * Keeps a site's icon (a PNG the recorder drew) as one of the owner's pictures, for their demos' cards; the one
+ * kept before for the same site is used again. Null when it can't be kept (a full storage): the cards go without.
+ */
+export async function keepLogo(env: Env, userId: string, host: string, base64: string): Promise<string | null> {
+  try {
+    const bytes = Uint8Array.from(atob(base64), (ch) => ch.charCodeAt(0));
+    // A PNG, by its first bytes.
+    if (bytes.length < 100 || bytes.length > DEMO_LOGO_BYTES || bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47) return null;
+    const name = `Logo of ${host}`.slice(0, 160);
+    const known = await env.DB.prepare("SELECT id FROM media_assets WHERE user_id=? AND kind='upload' AND name=? AND bytes=? AND status='ready' LIMIT 1").bind(userId, name, bytes.length).first<{ id: string }>();
+    if (known) return known.id;
+    const id = uid(), key = mediaKey(userId, id, "png");
+    await env.MEDIA.put(key, bytes, { httpMetadata: { contentType: "image/png" } });
+    try {
+      await env.DB.prepare("INSERT INTO media_assets(id,user_id,kind,name,object_key,mime,bytes,width,height,status,meta,created_at,updated_at) VALUES (?,?,'upload',?,?,'image/png',?,256,256,'ready','{}',?,?)")
+        .bind(id, userId, name, key, bytes.length, now(), now()).run();
+    } catch { await env.MEDIA.delete(key).catch(() => {}); return null; }
+    return id;
+  } catch { return null; }
 }

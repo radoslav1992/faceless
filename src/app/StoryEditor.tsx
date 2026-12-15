@@ -16,7 +16,7 @@ import {
 import { pendingClipCredits, filmClock, isFilm, narrationCurrent, pendingMedia, presenterCurrent, presenterNeeded, showsPresenter, specCredits, spokenSeconds, type StorySpec, freeRedos, redoKey, FREE_REDO_SCENES } from "../../shared/formats";
 import { oneShotOf } from "../../shared/ad";
 import { demoRecorded } from "../../shared/formats";
-import { demoStepsSeconds } from "../../shared/demo";
+import { demoCardOver, demoStepsSeconds } from "../../shared/demo";
 import { DemoSection, DemoSteps } from "./demo-ui";
 import { shotSeconds, takeKey } from "../../shared/drama";
 import { presenterLayoutInfo, presenterQualityInfo } from "../../shared/presenter";
@@ -367,7 +367,9 @@ function SceneInspector({ spec, index, scene, seconds, known, onChange, pick, on
       </div>
       <hr />
       {/* A demo's scene shows the app: what is done on it while the words are said (shared/demo.ts). */}
-      {spec.demo && <DemoSteps url={spec.demo.url} steps={scene.steps ?? []} seconds={seconds} index={index} onChange={(steps) => onChange({ steps })} />}
+      {spec.demo && (demoCardOver(spec.demo.cards, index, spec.scenes.length)
+        ? <p className="notice small">The {demoCardOver(spec.demo.cards, index, spec.scenes.length) === "intro" ? "intro" : "outro"} card is on screen while these words are said, so nothing is done on the page. Change the card under The app, below.</p>
+        : <DemoSteps url={spec.demo.url} steps={scene.steps ?? []} seconds={seconds} index={index} onChange={(steps) => onChange({ steps })} />)}
       {!spec.demo && <>
       <span className="small strong-label">Picture of scene {index + 1}</span>
       {showsPresenter(spec, index) && (
@@ -530,9 +532,10 @@ function StoryPlan({ spec, creditsLeft, music, initial, recordingSeconds, before
   // A film (shared/drama.ts): its clips are its shots, and it has no narration to record.
   const film = isFilm(spec), clipsRow = film ? "Shots" : "Animated scenes";
   // A demo (shared/demo.ts): the voice, and the recording of the app, made again for free whenever it changes.
-  const recording: [string, string, number | null] = ["Recording of your app", demoRecorded(spec) ? "unchanged" : `${spec.scenes.reduce((n, s) => n + (s.steps?.length ?? 0), 0)} steps, as long as the voice`, 0];
+  const cardCount = spec.demo?.cards ? Number(!!spec.demo.cards.intro) + Number(!!spec.demo.cards.outro) : 0;
+  const recording: [string, string, number | null] = ["Recording of your app", demoRecorded(spec) ? "unchanged" : `${spec.scenes.reduce((n, s) => n + (s.steps?.length ?? 0), 0)} steps${cardCount ? `, ${cardCount} title card${cardCount === 1 ? "" : "s"}` : ""}, as long as the voice`, 0];
   // Steps that outlast their scene's words would make the picture trail the voice (the recorder refuses that).
-  const over = spec.demo ? spec.scenes.findIndex((s) => (s.steps?.length ?? 0) > 0 && demoStepsSeconds(s.steps) > speechSeconds(s.text) + 2.5) : -1;
+  const over = spec.demo ? spec.scenes.findIndex((s, i) => !demoCardOver(spec.demo!.cards, i, spec.scenes.length) && (s.steps?.length ?? 0) > 0 && demoStepsSeconds(s.steps) > speechSeconds(s.text) + 2.5) : -1;
   const rows: [string, string, number | null][] = spec.demo
     ? [
       initial ? [`New video · about ${clockText(p.seconds)}`, spec.narration.kind === "voice" ? `AI voice ${voiceName}` : "your recording", p.video]

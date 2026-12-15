@@ -19,7 +19,7 @@ import { heygenEnabled } from "./providers/heygen";
 import { siteAdModel } from "./ad";
 import { adSpec, oneShotOf, productSchema } from "../shared/ad";
 import { demoUrlSchema } from "../shared/demo";
-import { writeDemo } from "./demo-writer";
+import { keepLogo, writeDemo } from "./demo-writer";
 import { PEOPLE_PHOTOS_OPEN, PEOPLE_RULE, peopleSchema, takesPeople } from "../shared/people";
 import { type FilmVoices, castMember, episodeTitle, filmPlaces, filmShots, lipSyncSpec, NARRATOR, SHOT_MAX_WORDS, shotsSpec } from "../shared/drama";
 import { isAdmin } from "./auth";
@@ -633,8 +633,12 @@ export async function draftVideo(env: Env, userId: string, input: DraftRequest, 
     const texts = written ? written.scenes.map((s) => s.text) : scriptScenes(d.script);
     if (!texts) throw new HTTPException(400, { message: "Write what the narrator says first." });
     const track = d.musicTrackId || d.music !== "none" ? catalog[0] : null;
+    // Its title cards, when it was written for the owner: the writer's words on the site's own colour, with its icon.
+    const logo = written?.brand?.logo && (written.intro || written.outro) ? await keepLogo(env, userId, new URL(d.demo.url).hostname, written.brand.logo) : null;
+    const cards = written && (written.intro || written.outro)
+      ? { ...(logo && { logo }), ...(written.brand?.color && { color: written.brand.color }), ...(written.intro && { intro: written.intro }), ...(written.outro && { outro: written.outro }) } : undefined;
     const demo = storySpec.safeParse({
-      format: "story", kind: "demo", language: d.language, narration: { kind: "voice", voiceId }, style, demo: { url: d.demo.url },
+      format: "story", kind: "demo", language: d.language, narration: { kind: "voice", voiceId }, style, demo: { url: d.demo.url, ...(cards && { cards }) },
       scenes: texts.map((text, n) => ({ text, steps: written?.scenes[n].steps ?? [] })), captions: d.captions ?? { enabled: true, style: "keyword" },
       music: track ? { trackId: track.id, volume: 0.18 } : null,
       title: plainText(d.title || written?.title || texts[0], 100), caption: plainText(written?.caption || d.title || texts[0], 300), hashtags: written?.hashtags ?? [],

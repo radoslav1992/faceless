@@ -4,7 +4,7 @@ import worker from "../server/index";
 import { ContentGeneration } from "../server/content-workflow";
 import { call, signedIn, subscribe, testEnv } from "./helpers";
 import { demoKey, demoRecorded, pendingMedia, specCredits, specSchema, translatable, type StorySpec } from "../shared/formats";
-import { DEMO_MAX_STEPS, demoPageOnSite, demoStepPayload, demoStepProblem, demoStepsSeconds, demoUrlProblem, type DemoStep } from "../shared/demo";
+import { DEMO_MAX_STEPS, demoCardOver, demoCardScenes, demoPageOnSite, demoStepPayload, demoStepProblem, demoStepsSeconds, demoUrlProblem, type DemoStep } from "../shared/demo";
 import { mergeScenes, splitScene } from "../shared/story";
 import { videoCredits, voiceCredits } from "../shared/credits";
 import { apiTemplateIds, isTest, openTemplateIds, seriesTemplates } from "../shared/templates";
@@ -379,5 +379,89 @@ describe("a demo written for the owner", () => {
     expect((await without.admin("POST", "/api/story/draft", { template: "demo", demo: { url: APP } })).status).toBe(503);
     // Not an administrator: refused before anything is opened.
     expect((await closed.user("POST", "/api/story/draft", { template: "demo", demo: { url: APP } })).status).toBe(403);
+  });
+});
+
+// Title cards (shared/demo.ts): an intro over the first scene and an outro over the last, with the site's own icon
+// and colour, written with the demo, changed in the editor, drawn into the recording by the recorder.
+const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(400, 7)]);
+const carded = { ...answer, intro: { title: "Add a task in Tiny Tasks", line: "In half a minute" }, outro: { title: "Try it free", line: "tinytasks.app" } };
+
+describe("a demo's title cards", () => {
+  it("lie over the first and last scenes while a scene between them shows the app", () => {
+    const cards = { color: "#101418", intro: { title: "A", line: "" }, outro: { title: "B", line: "" } };
+    expect([1, 2, 3, 5].map((n) => demoCardScenes(cards, n))).toEqual([{ intro: false, outro: false }, { intro: true, outro: false }, { intro: true, outro: true }, { intro: true, outro: true }]);
+    expect(demoCardScenes({ color: "#101418", outro: cards.outro }, 2)).toEqual({ intro: false, outro: true });
+    expect([0, 1, 4].map((i) => demoCardOver(cards, i, 5))).toEqual(["intro", null, "outro"]);
+    expect(demoCardOver(undefined, 0, 5)).toBeNull();
+    // The cards are drawn into the recording: other words on one record it again.
+    const a = demo({ demo: { url: APP, cards } }), b = demo({ demo: { url: APP, cards: { ...cards, intro: { title: "Other", line: "" } } } });
+    expect(demoKey(a)).not.toBe(demoKey(b));
+    expect(demoKey(a)).not.toBe(demoKey(demo()));
+    expect(specSchema.safeParse({ ...demo(), demo: { url: APP, cards: { color: "red" } } }).success).toBe(false);
+  });
+
+  it("are written with the demo, on the site's colour with its icon, and nothing is done on the page under them", async () => {
+    const { admin, env, sqlite, adminId } = await setup((job) => (job.operation === "inspect"
+      ? { status: "completed", files: 0, meta: { pages, brand: { name: "Tiny Tasks", color: "#1D4ED8", logo: PNG.toString("base64") } } } : { status: "completed", files: 0, meta: { failures: [] } }));
+    env.AI.run = async () => ({ status: "completed", output_text: JSON.stringify(carded) });
+    const drafted = await admin("POST", "/api/story/draft", { template: "demo", demo: { url: APP }, seconds: 30 });
+    expect(drafted.status).toBe(200);
+    const spec = drafted.data.spec as StorySpec, cards = spec.demo!.cards!;
+    expect([cards.color, cards.intro, cards.outro]).toEqual(["#1d4ed8", carded.intro, carded.outro]);
+    // The first and last scenes are said over the cards: their steps are gone, the others' stay.
+    expect(spec.scenes.map((s) => s.steps!.map((x) => x.do))).toEqual([[], ["type", "click"], ["goto"], []]);
+    // The icon is kept as one of the owner's pictures, once however often the demo is written.
+    const logo = sqlite.prepare("SELECT user_id,kind,name,mime,bytes FROM media_assets WHERE id=?").get(cards.logo!) as any;
+    expect(logo).toEqual({ user_id: adminId, kind: "upload", name: "Logo of tinytasks.app", mime: "image/png", bytes: PNG.length });
+    const again = (await admin("POST", "/api/story/draft", { template: "demo", demo: { url: APP }, seconds: 30 })).data.spec as StorySpec;
+    expect(again.demo!.cards!.logo).toBe(cards.logo);
+    // An icon that is not a picture is left out; the cards stay.
+    const { admin: other, env: env2 } = await setup((job) => (job.operation === "inspect"
+      ? { status: "completed", files: 0, meta: { pages, brand: { name: "", color: "javascript:1", logo: Buffer.from("<svg onload=alert(1)>".repeat(20)).toString("base64") } } } : { status: "completed", files: 0, meta: { failures: [] } }));
+    env2.AI.run = async () => ({ status: "completed", output_text: JSON.stringify(carded) });
+    const plain = (await other("POST", "/api/story/draft", { template: "demo", demo: { url: APP } })).data.spec as StorySpec;
+    expect([plain.demo!.cards!.logo, plain.demo!.cards!.color, plain.demo!.cards!.intro]).toEqual([undefined, "#101418", carded.intro]);
+  });
+
+  it("go to the recorder with their times on the voice's clock and the logo, and the owner's own logo must be a small picture", async () => {
+    const { admin, env, run, video, demos, sqlite, adminId } = await setup();
+    providers();
+    const logoId = id(71), key = `media/${adminId}/${logoId}.png`;
+    await env.MEDIA.put(key, new Uint8Array(PNG), { httpMetadata: { contentType: "image/png" } });
+    sqlite.prepare("INSERT INTO media_assets(id,user_id,kind,name,object_key,mime,bytes,status,meta,created_at,updated_at) VALUES (?,?,'upload','My logo',?,'image/png',?,'ready','{}',1,1)").run(logoId, adminId, key, PNG.length);
+    const cards = { logo: logoId, color: "#1d4ed8", intro: { title: "Add a task", line: "Tiny Tasks" }, outro: { title: "Try it free", line: "tinytasks.app" } };
+    const made = await admin("POST", "/api/videos", { spec: withSteps(demo({ demo: { url: APP, cards } })), idempotencyKey: id(72) });
+    expect(made.status).toBe(201);
+    await run();
+    expect(video(made.data.id).render_status).toBe("ready");
+    const job = demos.log[0];
+    expect(job.cards.color).toBe("#1d4ed8");
+    expect(job.cards.logo).toBe(`data:image/png;base64,${PNG.toString("base64")}`);
+    expect(job.cards.intro).toEqual({ title: "Add a task", line: "Tiny Tasks", until: job.scenes[1].at });
+    expect(job.cards.outro).toEqual({ title: "Try it free", line: "tinytasks.app", from: job.scenes[2].at });
+    // Under the cards the page is left alone; between them the steps run.
+    expect(job.scenes.map((s: any) => s.steps.length)).toEqual([0, 2, 0]);
+    // The logo stays with the video's files, and the recorder itself accepts the job as sent.
+    expect(sqlite.prepare("SELECT 1 FROM media_assets WHERE id=?").get(logoId)).toBeDefined();
+    expect(recorder.checkedPlan(job).cards.intro.until).toBe(job.scenes[1].at);
+    // A logo that is someone else's, not a picture, or too large is refused before anything is made.
+    const withLogo = (logo: string) => admin("POST", "/api/videos", { spec: withSteps(demo({ demo: { url: APP, cards: { ...cards, logo } } })), idempotencyKey: crypto.randomUUID() });
+    expect((await withLogo(id(99))).status).toBe(400);
+    sqlite.prepare("INSERT INTO media_assets(id,user_id,kind,name,object_key,mime,bytes,status,meta,created_at,updated_at) VALUES (?,?,'upload','Big','k-big','image/png',?,'ready','{}',1,1)").run(id(73), adminId, 2_000_000);
+    const big = await withLogo(id(73));
+    expect([big.status, big.data.error]).toEqual([400, expect.stringContaining("too large")]);
+  });
+
+  it("are drawn by the recorder from plain words only", () => {
+    const html = recorder.cardHtml({ color: "#ffffff", logo: null }, { title: "<script>alert(1)</script> & more", line: "\"quoted\"" });
+    expect(html).not.toContain("<script>");
+    expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt; &amp; more");
+    // Dark words on a light colour, light on a dark one.
+    expect(html).toContain("color:#111418");
+    expect(recorder.cardHtml({ color: "#101418", logo: null }, { title: "A", line: "" })).toContain("color:#ffffff");
+    for (const bad of [{ logo: "https://evil.example.org/x.png" }, { logo: "data:image/svg+xml;base64,AAAA" }, { intro: { title: "", until: 3 } }, { intro: { title: "A", until: 99 } }])
+      expect(() => recorder.checkedCards({ color: "#101418", intro: { title: "A", until: 3 }, ...bad }, 20), JSON.stringify(bad)).toThrow("DEMO_INVALID");
+    expect(recorder.checkedCards({ color: "nope", outro: { title: "Bye", from: 15 } }, 20)).toEqual({ color: "#101418", logo: null, intro: null, outro: { title: "Bye", line: "", from: 15 } });
   });
 });

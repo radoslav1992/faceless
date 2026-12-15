@@ -118,3 +118,6 @@
 .demo-steps .demo-target { flex-wrap: wrap; }
 .demo-steps .demo-target .input { min-width: 140px; }
 .hint.bad { color: #ffaaad; }
+.demo-cards { margin-top: 6px; padding-top: 14px; border-top: 1px solid var(--line); }
+.demo-logo { width: 44px; height: 44px; border-radius: 22%; object-fit: contain; background: rgba(255, 255, 255, 0.06); }
+.demo-logo.none { display: inline-flex; align-items: center; justify-content: center; color: var(--muted); border: 1px dashed var(--line); }

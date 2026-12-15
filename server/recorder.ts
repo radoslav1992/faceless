@@ -12,6 +12,8 @@ export type RecordPayload = {
   /** How long the recording is: the voice's length (the render's). */
   seconds: number;
   scenes: { at: number; steps: DemoStep[] }[];
+  /** Its title cards (shared/demo.ts): the colour, the logo as a data URL, and when each is shown on the voice's clock. */
+  cards?: { color: string; logo?: string; intro?: { title: string; line: string; until: number }; outro?: { title: string; line: string; from: number } };
 };
 export type RecordStatus = {
   status: "running" | "completed" | "failed"; duration?: number; error?: string; files?: number;
@@ -111,6 +113,8 @@ export type PageOutline = {
   path: string; title: string; headings: string[]; buttons: { text: string }[]; links: { text: string; to: string }[];
   fields: { label: string; kind: string }[]; text: string;
 };
+/** What a site says of its own look (recorder/record.cjs siteBrand): its name, its colour, and its icon as a PNG (base64). */
+export type SiteBrand = { name: string; color: string; logo: string | null };
 /** A look at a site, or a rehearsal of written steps on it: the two jobs of writing a demo, on one recorder (`session`). */
 export type SessionPayload = { id: string; session: string; operation: "inspect" | "rehearse"; url: string; width: number; height: number; scale: number; seconds?: number; scenes?: RecordPayload["scenes"] };
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

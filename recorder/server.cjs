@@ -13,7 +13,8 @@ const path = require('node:path')
 const { record, inspect, rehearse, stop, RecordError, MAX_SECONDS } = require('./record.cjs')
 
 const PORT = Number(process.env.PORT) || 8080
-const MAX_BODY = 256 * 1024
+// A job can carry the logo of its title cards.
+const MAX_BODY = 3 * 1024 * 1024
 const ID = /^[a-f0-9-]{36}$/
 /** Finished files wait this long for the Worker. */
 const KEEP_MS = 30 * 60 * 1000
