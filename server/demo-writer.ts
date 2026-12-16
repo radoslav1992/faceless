@@ -1,7 +1,7 @@
 import { HTTPException } from "hono/http-exception";
 import type { Env } from "./types";
 import { aiJson, clean, writerModel } from "./ai";
-import { recordFailures, recorderEnabled, sessionJob, type PageOutline, type SiteBrand } from "./recorder";
+import { endSession, recordFailures, recorderEnabled, sessionJob, type PageOutline, type SiteBrand } from "./recorder";
 import { DEMO_CARD_COLOR, DEMO_FRAME, DEMO_LOGO_BYTES, demoCardScenes, demoPageOnSite, demoStepPayload, demoStepSeconds, type DemoCard, type DemoStep } from "../shared/demo";
 import { mediaKey } from "./storage";
 import { now, uid } from "./types";
@@ -59,7 +59,7 @@ const instructions = (seconds: number, language: string) => [
   `Write the narration in ${language}, about ${seconds} seconds long at about 15 characters a second, as scenes of one or two short spoken sentences (2 to 8 seconds each).`,
   "Scene 1 is the hook: what the app is for, in one line, from its own headline. The middle scenes walk through what the owner asked for, or, with no request, the two or three things the first page makes most of, each scene saying what is on screen at that moment. The last scene says where to try it, naming the site as its pages name it.",
   "Say only what the pages show. Never invent a feature, a price, a number, a customer, a review or a claim. No emojis, no hashtags, no stage directions in the narration.",
-  `Each scene has up to ${SCENE_STEPS} steps, done in order from the moment its words start. A step must fit in its scene's words: a highlight, zoom or scroll takes under a second, a click about a second, opening a page two seconds, typing a second plus the text's length.`,
+  `Every scene that shows the app has 2 or ${SCENE_STEPS} steps, at least one of them a highlight or a zoom on the very thing its words are about: a demo in which nothing is pointed at is only a page scrolling by. The steps are done in order from the moment the scene's words start. A step must fit in its scene's words: a highlight, zoom or scroll takes under a second, a click about a second, opening a page two seconds, typing a second plus the text's length.`,
   "Steps: `highlight` draws a box around `target`; `zoom` moves the camera in on `target`; `zoom_out` moves it back to the whole page; `scroll` brings `target` into view; `click` clicks `target`; `type` types `text` into the field `target` (`enter` presses Enter after it); `open` opens `page`, the address of one of the `pages`. Leave the fields a step does not use empty (false for `enter`).",
   "`target` is always the exact words of a heading, button, link or field label of the page that is open at that moment, copied from `pages` letter for letter. Never describe a thing in your own words, and never use a target that is not listed for that page.",
   "The page open in scene 1 is the first of `pages`. After `open`, or after a `click` on a link whose `opens` names another page, that page is open: use only its targets from then on. Do not click a link that opens nothing listed.",
@@ -107,6 +107,46 @@ export function acceptDemo(answer: unknown, start: string): Written | null {
   const hashtags = (Array.isArray(a.hashtags) ? a.hashtags : []).map((h) => String(h).replace(/[^\p{L}\p{N}_#]/gu, "")).filter((h) => /^#?[\p{L}\p{N}_]{1,60}$/u.test(h)).slice(0, 5);
   return { title: said(a.title, 100) || scenes[0].text.slice(0, 100), caption: said(a.caption, 300), hashtags, scenes, ...(intro && { intro }), ...(outro && { outro }) };
 }
+const pathOf = (page: string, start: string) => { try { return new URL(page, start).pathname.replace(/\/$/, "") || "/"; } catch { return ""; } };
+/**
+ * Scenes with something pointed at in each: a scene that shows the app (not one under a title card) and does nothing
+ * gets a heading of the page open at that moment scrolled to and, in turn, highlighted or zoomed in on (the camera
+ * comes back out as the next scene starts). Only headings not pointed at before (`used`, which it adds to). The page
+ * open is followed through the steps: the first page, then whatever `open` or a click on a link of the outline opens;
+ * on a page that was not looked at, nothing is added.
+ */
+export function withPointers(scenes: Written["scenes"], pages: PageOutline[], start: string, cards: { intro: boolean; outro: boolean }, used: Set<string>): { scenes: Written["scenes"]; added: number } {
+  const byPath = new Map(pages.map((p) => [pathOf(p.path, start), p]));
+  let page: PageOutline | undefined = pages[0], added = 0, comeOut = false;
+  for (const s of scenes) for (const x of s.steps) if ("target" in x && x.target?.value) used.add(x.target.value.toLowerCase());
+  const out = scenes.map((s, n) => {
+    const card = (cards.intro && n === 0) || (cards.outro && n === scenes.length - 1);
+    let steps = s.steps;
+    // The camera a pointer of ours left zoomed in comes back out first.
+    if (comeOut && !card) { steps = [{ do: "zoom", target: { by: "text", value: "" }, scale: 1.6 }, ...steps]; comeOut = false; }
+    if (!card && !s.steps.length && page) {
+      const heading = page.headings.map((h) => h.trim()).find((h) => h.length >= 3 && h.length <= 120 && !used.has(h.toLowerCase()));
+      if (heading) {
+        used.add(heading.toLowerCase());
+        const target = { by: "text" as const, value: heading };
+        // In turn a box around it, or the camera in on it.
+        const zoom = added % 2 === 1 && speechSeconds(s.text) >= 2.5;
+        steps = [...steps, { do: "scroll", target, y: 0 }, zoom ? { do: "zoom", target, scale: 1.6 } : { do: "highlight", target, seconds: 1.6 }];
+        if (zoom) comeOut = true;
+        added++;
+      }
+    }
+    for (const x of s.steps) {
+      if (x.do === "goto") page = byPath.get(pathOf(x.url, start));
+      else if (x.do === "click") {
+        const link = page?.links.find((l) => l.text.toLowerCase() === x.target.value.toLowerCase());
+        if (link?.to) page = byPath.get(pathOf(link.to, start));
+      }
+    }
+    return steps === s.steps ? s : { ...s, steps };
+  });
+  return { scenes: out, added };
+}
 /** Scenes without the steps a rehearsal saw fail. A camera left zoomed in by a step that went is brought back out. */
 export function withoutFailed(scenes: Written["scenes"], failures: { scene: number; step: number }[]): Written["scenes"] {
   const failed = new Set(failures.map((f) => `${f.scene}:${f.step}`));
@@ -147,19 +187,31 @@ export async function writeDemo(env: Env, d: { url: string; request: string; sec
     { ownerRequest: said(d.request, 1200) || "Show what this app does, from what its first page makes most of.", seconds: d.seconds, pages: pages.map(outlineForWriter) },
     demoJson, 6000, 120000, writerModel(env));
   const written = acceptDemo(answer, d.url);
-  // (The recorder kept for the rehearsal lets itself go after a few minutes without one.)
+  if (!written) await endSession(env, looked.slot);
   if (!written) throw new HTTPException(503, { message: "We couldn't write this demo right now. Please try again in a minute." });
-  // 3. Every step tried on the site, quickly; a rehearsal that can't be held leaves the steps as written.
-  try {
+  // 3. Every step tried on the site, quickly; a rehearsal that can't be held leaves the steps as written. A scene
+  // that shows the app and points at nothing (the writer gave it no step, or its steps failed) gets a heading of its
+  // page pointed at, and those are tried too: once more, and no further.
+  const cards = demoCardScenes({ color: DEMO_CARD_COLOR, intro: written.intro, outro: written.outro }, written.scenes.length), used = new Set<string>();
+  const count = (scenes: Written["scenes"]) => scenes.reduce((n, s) => n + s.steps.length, 0);
+  const rehearsed = async (scenes: Written["scenes"]) => {
     const tried = await sessionJob(env, {
-      id: crypto.randomUUID(), session, operation: "rehearse", ...frame, seconds: 180,
-      scenes: written.scenes.map((s, n) => ({ at: n, steps: s.steps.map(demoStepPayload) })),
-    }, looked.slot, 120000, false);
-    const failures = tried.status.status === "completed" && Array.isArray(tried.status.meta?.failures) ? tried.status.meta.failures : [];
-    if (failures.length) console.warn("Demo steps dropped after rehearsal", { dropped: failures.length, of: written.scenes.reduce((n, s) => n + s.steps.length, 0) });
-    written.scenes = withoutFailed(written.scenes, failures);
+      id: crypto.randomUUID(), session, operation: "rehearse", ...frame, seconds: 180, scenes: scenes.map((s, n) => ({ at: n, steps: s.steps.map(demoStepPayload) })),
+    }, looked.slot, 110000, true);
+    return withoutFailed(scenes, tried.status.status === "completed" && Array.isArray(tried.status.meta?.failures) ? tried.status.meta.failures : []);
+  };
+  try {
+    const asked = count(written.scenes);
+    let pointed = withPointers(written.scenes, pages, d.url, cards, used);
+    written.scenes = await rehearsed(pointed.scenes);
+    pointed = withPointers(written.scenes, pages, d.url, cards, used);
+    if (pointed.added) written.scenes = await rehearsed(pointed.scenes);
+    // What became of the writer's steps, for the logs: numbers only.
+    console.log("Demo written", { scenes: written.scenes.length, written: asked, kept: count(written.scenes), pages: pages.length });
   } catch (e) {
     console.warn("Demo rehearsal not held", { code: code(e) });
+  } finally {
+    await endSession(env, looked.slot);
   }
   // The site's own look, for the cards: its colour and its icon.
   const brand = looked.status.meta?.brand as SiteBrand | null | undefined;

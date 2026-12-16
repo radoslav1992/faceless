@@ -108,6 +108,11 @@ export const recordFailures: Record<string, string> = {
   DEMO_UNAVAILABLE: "The recorder didn't answer. Try again in a few minutes.",
 };
 
+/** Lets a session's recorder go once the session has no more jobs for it (best effort: it lets itself go after a few minutes anyway). */
+export async function endSession(e: Env, slot: number) {
+  if (!e.DEMO_RECORDER) return;
+  await container(e, slot).fetch("http://recorder/session", { method: "DELETE" }).then((r) => r.body?.cancel(), () => {});
+}
 /** What a page shows, as the recorder read it (recorder/record.cjs pageOutline): the page's own words, so data, never instructions. */
 export type PageOutline = {
   path: string; title: string; headings: string[]; buttons: { text: string }[]; links: { text: string; to: string }[];

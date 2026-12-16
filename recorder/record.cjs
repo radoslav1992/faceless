@@ -18,7 +18,7 @@ const PRE = 1.4
 const STEP_TIMEOUT = 8000
 const LOAD_TIMEOUT = 30000
 /** How long a rehearsed step waits: the page is loaded, so what is not there in a moment is not there. */
-const REHEARSAL_TIMEOUT = 3500
+const REHEARSAL_TIMEOUT = 6000
 /** How many pages of a site are read before a demo of it is written: the first one and a few it links to. */
 const LOOK_PAGES = 4
 /** Pages a demo has no business on: they ask for an account, or are the small print. */
@@ -266,10 +266,11 @@ async function capture(job, file, plan, top) {
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2)
 
 function locate(page, t) {
-  if (t.by === 'css') return page.locator(t.value).first()
+  // The first one that can be seen: the same words are often in a closed menu too, earlier in the page.
+  if (t.by === 'css') return page.locator(t.value).filter({ visible: true }).first()
   const name = t.value
   return page.getByRole('button', { name }).or(page.getByRole('link', { name })).or(page.getByRole('tab', { name })).or(page.getByRole('menuitem', { name }))
-    .or(page.getByLabel(name)).or(page.getByPlaceholder(name)).or(page.getByText(name)).first()
+    .or(page.getByLabel(name)).or(page.getByPlaceholder(name)).or(page.getByText(name)).filter({ visible: true }).first()
 }
 
 /** Runs the scenes' steps on the narration's clock; returns the zooms asked for and how late the latest scene started. */
@@ -305,7 +306,14 @@ async function perform(job, page, plan, clock, rehearsal = false) {
     const seen = await loc.evaluate((el) => { const r = el.getBoundingClientRect(); return r.top >= 60 && r.bottom <= innerHeight - 60 })
     if (!seen) {
       await loc.evaluate((el) => el.scrollIntoView({ behavior: 'smooth', block: 'center' }))
-      await sleep(650)
+      // A long way takes the page longer: until it has come to rest, or a click would land where the thing was.
+      let was = null
+      for (let i = 0; i < 20; i++) {
+        await sleep(i ? 130 : 400)
+        const now = await loc.boundingBox()
+        if (was && now && Math.abs(now.y - was.y) < 0.5 && Math.abs(now.x - was.x) < 0.5) break
+        was = now
+      }
     }
     const box = await loc.boundingBox()
     if (!box) throw new Error('not visible')
@@ -319,6 +327,8 @@ async function perform(job, page, plan, clock, rehearsal = false) {
     await page.mouse.down(); await sleep(70); await page.mouse.up()
     // Long enough for a page change the click starts to be asked for (and refused, when it leaves the site).
     await sleep(150)
+    // A rehearsal hurries: it gives a page the click opens the time to arrive that the recording's own pace gives it.
+    if (rehearsal) await page.waitForLoadState('networkidle', { timeout: 2500 }).catch(() => {})
   }
   const run = async (s) => {
     if (s.do === 'goto') {
@@ -343,9 +353,11 @@ async function perform(job, page, plan, clock, rehearsal = false) {
         const { box } = await find(s.target)
         // The camera looks at its middle; of something wider or taller than the zoomed picture, at where it starts
         // (a row's words are at its left, a panel's at its top).
-        const seenW = plan.width / s.scale, seenH = plan.height / s.scale, k = plan.scale
+        // Never closer than shows the whole of it across (a heading as wide as the page is zoomed in on a little).
+        const k = plan.scale, z = Math.max(1.2, Math.min(s.scale, (plan.width - 48) / Math.max(1, box.width * k)))
+        const seenW = plan.width / z, seenH = plan.height / z
         zooms.push({
-          t: clock.now(), z: s.scale,
+          t: clock.now(), z,
           cx: box.width * k > seenW ? box.x * k - 24 + seenW / 2 : (box.x + box.width / 2) * k,
           cy: box.height * k > seenH ? box.y * k - 24 + seenH / 2 : (box.y + box.height / 2) * k,
         })

@@ -355,7 +355,10 @@ of the owner's, `POST /api/story/draft` takes what they want shown (`prompt`, op
    the site, an unknown step, a step without its target are dropped) and no more than fit in a scene's words;
 3. *rehearses*: the recorder's `rehearse` job does the steps on the site, quickly and without recording, and answers
    with the ones that fail; `withoutFailed` takes them out (and a zoom out left without its zoom).
-The two jobs name one `session` and share one recorder, which takes nobody else's job afterwards. The draft opens in
+A scene that shows the app and points at nothing (the writer gave it no step, or its steps failed) gets a heading
+of the page open at that moment scrolled to and highlighted or zoomed in on (`withPointers`), and what was added is
+rehearsed once more: no demo comes out as a page that only scrolls by. The jobs name one `session` and share one
+recorder, which takes nobody else's job afterwards and is let go when the draft is written. The draft opens in
 the editor like any other; about a minute, while the person waits. Nothing is recorded or charged. With **My own
 narration** the owner's exact words are split into scenes and they add the steps themselves.
 

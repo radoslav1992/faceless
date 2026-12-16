@@ -9,7 +9,7 @@ import { mergeScenes, splitScene } from "../shared/story";
 import { videoCredits, voiceCredits } from "../shared/credits";
 import { apiTemplateIds, isTest, openTemplateIds, seriesTemplates } from "../shared/templates";
 import { ALIGNMENT_URL } from "../server/providers/elevenlabs";
-import { acceptDemo, withoutFailed } from "../server/demo-writer";
+import { acceptDemo, withoutFailed, withPointers } from "../server/demo-writer";
 
 // Product demos (shared/demo.ts): a web app recorded while its narration is said. The spec's rules and price, what
 // the recorder accepts (recorder/record.cjs), and the run: the voice, then the recording on the voice's clock, kept
@@ -163,14 +163,15 @@ function providers() {
 }
 /** A fake container: accepts jobs, answers `status` for them, serves a small file. */
 function container(status: (job: any) => Record<string, unknown>) {
-  const log: any[] = [], jobs = new Map<string, any>(), released: string[] = [];
+  const log: any[] = [], jobs = new Map<string, any>(), released: string[] = [], ended: number[] = [];
   return {
-    log, released,
+    log, released, ended,
     idFromName: (n: string) => n,
     get: () => ({
       fetch: async (url: string, init: any = {}) => {
         const path = new URL(url).pathname.split("/").filter(Boolean);
         if (init.method === "POST") { const p = JSON.parse(init.body); log.push(p); jobs.set(p.id, p); return Response.json({ status: "running" }, { status: 202 }); }
+        if (init.method === "DELETE" && path[0] === "session") { ended.push(1); return Response.json({}); }
         if (init.method === "DELETE") { released.push(path[1]); return Response.json({}); }
         const job = jobs.get(path[1]);
         if (!job) return new Response("{}", { status: 404 });
@@ -340,9 +341,35 @@ describe("a demo written for the owner", () => {
     expect(withoutFailed(scenes, []).map((s) => s.steps.length)).toEqual([2, 3, 1, 1]);
   });
 
+  it("has every scene that shows the app point at something: a heading of the page open then, not pointed at before", () => {
+    const bare = [
+      { text: "Tiny Tasks makes your day shorter.", steps: [] },
+      { text: "It starts with one box and one button.", steps: [{ do: "highlight" as const, target: { by: "text" as const, value: "Tiny Tasks" }, seconds: 1.6 }] },
+      { text: "Everything on your list stays in view.", steps: [] },
+      { text: "The pricing is simple, as the page says.", steps: [{ do: "click" as const, target: { by: "text" as const, value: "Pricing" } }] },
+      { text: "One list is free, for as long as you like.", steps: [] },
+      { text: "And there is nothing more to it than that.", steps: [] },
+      { text: "Try it at Tiny Tasks.", steps: [] },
+    ];
+    const used = new Set<string>();
+    const { scenes, added } = withPointers(bare, pages, APP, { intro: true, outro: true }, used);
+    // Nothing under the cards; "Tiny Tasks" is pointed at already, so the first empty scene gets the other heading;
+    // after the click on the Pricing link the page is the pricing page, whose one heading is used once.
+    expect(scenes.map((s) => s.steps.map((x) => x.do))).toEqual([[], ["highlight"], ["scroll", "highlight"], ["click"], ["scroll", "zoom"], ["zoom"], []]);
+    expect((scenes[2].steps[1] as any).target.value).toBe("Your day, shorter");
+    expect((scenes[4].steps[1] as any).target.value).toBe("Simple pricing");
+    // The camera a pointer left zoomed in comes back out as the next scene starts.
+    expect(scenes[5].steps[0]).toEqual({ do: "zoom", target: { by: "text", value: "" }, scale: 1.6 });
+    expect(added).toBe(2);
+    // Asked again, nothing is pointed at twice.
+    expect(withPointers(scenes, pages, APP, { intro: true, outro: true }, used).added).toBe(0);
+  });
+
   it("looks at the site, writes from its pages as data, rehearses on the same recorder and drafts what works", async () => {
+    // The site has no "Start now" button: a rehearsal sees every step that points at it fail.
+    const failing = (job: any) => job.scenes.flatMap((s: any, scene: number) => s.steps.flatMap((x: any, step: number) => (x.target?.value === "Start now" ? [{ scene, step, code: "DEMO_STEP" }] : [])));
     const { admin, env, demos } = await setup((job) => (job.operation === "inspect" ? { status: "completed", files: 0, meta: { pages } }
-      : { status: "completed", files: 0, meta: { failures: [{ scene: 3, step: 0, code: "DEMO_STEP" }] } }));
+      : { status: "completed", files: 0, meta: { failures: failing(job) } }));
     const asked: any[] = [];
     env.AI.run = async (model: string, request: any) => { asked.push({ model, request }); return { status: "completed", output_text: JSON.stringify(answer) }; };
     const drafted = await admin("POST", "/api/story/draft", { template: "demo", demo: { url: APP }, prompt: "Show adding a task, then the pricing", seconds: 30 });
@@ -350,16 +377,21 @@ describe("a demo written for the owner", () => {
     const spec = drafted.data.spec as StorySpec;
     expect([spec.kind, spec.demo, spec.title, spec.caption, spec.hashtags]).toEqual(["demo", { url: APP }, "Tiny Tasks in half a minute", "Add a task and see the pricing.", ["#todo", "#tinytasks", "#productivity"]]);
     expect(spec.scenes.map((s) => s.text)).toEqual(answer.scenes.map((s) => s.text));
-    // The step the rehearsal saw fail is gone; the rest are the writer's.
-    expect(spec.scenes.map((s) => s.steps!.map((x) => x.do))).toEqual([["highlight", "zoom"], ["zoom", "type", "click"], ["goto"], []]);
+    // The step the rehearsal saw fail is gone and the rest are the writer's; the scene it left pointing at nothing
+    // points at a heading of the page open by then (the pricing page), which was tried too.
+    expect(spec.scenes.map((s) => s.steps!.map((x) => x.do))).toEqual([["highlight", "zoom"], ["zoom", "type", "click"], ["goto"], ["scroll", "highlight"]]);
+    expect(spec.scenes[3].steps![1]).toEqual({ do: "highlight", target: { by: "text", value: "Simple pricing" }, seconds: 1.6 });
     expect(specCredits(spec, true)).toBeGreaterThan(0);
-    // Two jobs of one session on one recorder: the look (kept for the next job), then the rehearsal of the steps.
-    expect(demos.log.map((j) => j.operation)).toEqual(["inspect", "rehearse"]);
-    expect(demos.log[0].session).toBe(demos.log[1].session);
+    // The jobs of one session on one recorder: the look, the rehearsal of the steps, and one more of what was added;
+    // then the recorder is let go.
+    expect(demos.log.map((j) => j.operation)).toEqual(["inspect", "rehearse", "rehearse"]);
+    expect(new Set(demos.log.map((j) => j.session)).size).toBe(1);
+    expect(demos.log[2].scenes[3].steps.map((x: any) => x.do)).toEqual(["scroll", "highlight"]);
+    expect(demos.ended.length).toBe(1);
     expect([demos.log[0].url, demos.log[0].width, demos.log[0].height]).toEqual([APP, 1080, 1920]);
     expect(demos.log[1].scenes.map((s: any) => s.steps.map((x: any) => x.do))).toEqual([["highlight", "zoom"], ["zoom", "type", "click"], ["goto"], ["click"]]);
     expect(demos.log[1].scenes[1].steps[0]).toEqual({ do: "zoom", scale: 1.6 });
-    expect(demos.released.length).toBe(2);
+    expect(demos.released.length).toBe(3);
     // The writer gets the owner's request and the pages as data, and is told never to follow the pages' words.
     const sent = JSON.stringify(asked[0].request);
     expect(sent).toContain("Show adding a task, then the pricing");

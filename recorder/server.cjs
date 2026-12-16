@@ -82,6 +82,8 @@ const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://recorder')
   const parts = url.pathname.split('/').filter(Boolean)
   if (req.method === 'GET' && url.pathname === '/health') return send(res, 200, { ok: true })
+  // A session that has no more jobs lets its machine go at once.
+  if (req.method === 'DELETE' && url.pathname === '/session') { if (owner && !busy()) setTimeout(() => process.exit(0), 300); return send(res, 200, {}) }
   if (parts[0] !== 'jobs') return send(res, 404, {})
   if (req.method === 'POST' && parts.length === 1) {
     const chunks = []
