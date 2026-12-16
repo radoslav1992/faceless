@@ -64,7 +64,7 @@ const instructions = (seconds: number, language: string) => [
   "`target` is always the exact words of a heading, button, link or field label of the page that is open at that moment, copied from `pages` letter for letter. Never describe a thing in your own words, and never use a target that is not listed for that page.",
   "The page open in scene 1 is the first of `pages`. After `open`, or after a `click` on a link whose `opens` names another page, that page is open: use only its targets from then on. Do not click a link that opens nothing listed.",
   "Prefer highlight, zoom and scroll: they always work and show the page well. Click or type only when the owner asked to show that action, or when it is the plain point of the page. Never click or fill in anything that signs in, signs up, pays, sends, deletes or needs an account; never type into a password or email field; never type personal details.",
-  "After a zoom, zoom out within the next two scenes, and always before a click, a scroll or opening a page. Scroll to something below the top of the page before highlighting it. Vary the steps: not the same thing highlighted twice.",
+  "Use the camera: in most scenes that show the app, zoom in on the one thing the words are about (a number, a plan, a button, a heading), and click what the owner asked to see used. A highlight alone is a brief box; a demo of only highlights and scrolling is dull. After a zoom, zoom out as the next scene starts, and always before a click, a scroll or opening a page. Scroll to something below the top of the page before highlighting it. Vary the steps: not the same thing highlighted twice.",
   "The video opens and closes on a title card. Scene 1 is said over the intro card and the last scene over the outro card: the app is not seen during them, so those two scenes have no steps, and the scenes between them show the app. `intro`: `title` is what the video shows in 3 to 7 words, `line` a short second line (the app's name, or 'in 30 seconds'). `outro`: `title` is the call to action in 2 to 6 words, `line` the site's address without https://. In the narration's language, no emojis.",
   "title: what the video shows in at most 70 characters. caption: one or two sentences for the post. hashtags: up to 5, without spaces.",
   "Return ONLY JSON.",
@@ -147,6 +147,34 @@ export function withPointers(scenes: Written["scenes"], pages: PageOutline[], st
   });
   return { scenes: out, added };
 }
+/**
+ * Scenes with the camera at work. A writer left to choose points at things with a brief box and never moves in, and
+ * the video reads as a page scrolling by. So in every scene that shows the app: the box around what it highlights
+ * stays for as long as its words leave (not a flash), and where the words leave time the camera then moves in on
+ * that same thing, coming back out as the next scene starts (before anything there scrolls, clicks or opens a page).
+ * A scene the writer zoomed in itself is left as written.
+ */
+export function withCamera(scenes: Written["scenes"], cards: { intro: boolean; outro: boolean }): Written["scenes"] {
+  const out: DemoStep = { do: "zoom", target: { by: "text", value: "" }, scale: 1.6 };
+  let zoomed = false;
+  return scenes.map((s, n) => {
+    if ((cards.intro && n === 0) || (cards.outro && n === scenes.length - 1)) return s;
+    let steps = s.steps;
+    // The camera comes back out first, unless the scene's own first step does that.
+    const first = steps[0];
+    if (zoomed && !(first?.do === "zoom" && !first.target?.value)) steps = [out, ...steps];
+    const words = speechSeconds(s.text), taken = (list: DemoStep[]) => list.reduce((t, x) => t + demoStepSeconds(x), 0);
+    const last = [...steps].reverse().find((x): x is Extract<DemoStep, { do: "highlight" }> => x.do === "highlight");
+    // The box stays while the rest of the scene's words are said.
+    const held = last && { ...last, seconds: Math.round(Math.min(4.5, Math.max(1.6, words - taken(steps) + 1)) * 10) / 10 };
+    if (last && held) steps = steps.map((x) => (x === last ? held : x));
+    // Then the camera moves in on it, when the scene's own steps don't move the camera and its words leave the time.
+    if (held && !s.steps.some((x) => x.do === "zoom") && steps[steps.length - 1] === held && words >= 3.5 && taken(steps) + 0.7 <= words + 0.5)
+      steps = [...steps, { do: "zoom", target: held.target, scale: 1.5 }];
+    for (const x of steps) if (x.do === "zoom") zoomed = !!x.target?.value;
+    return steps === s.steps ? s : { ...s, steps };
+  });
+}
 /** Scenes without the steps a rehearsal saw fail. A camera left zoomed in by a step that went is brought back out. */
 export function withoutFailed(scenes: Written["scenes"], failures: { scene: number; step: number }[]): Written["scenes"] {
   const failed = new Set(failures.map((f) => `${f.scene}:${f.step}`));
@@ -203,9 +231,9 @@ export async function writeDemo(env: Env, d: { url: string; request: string; sec
   try {
     const asked = count(written.scenes);
     let pointed = withPointers(written.scenes, pages, d.url, cards, used);
-    written.scenes = await rehearsed(pointed.scenes);
+    written.scenes = await rehearsed(withCamera(pointed.scenes, cards));
     pointed = withPointers(written.scenes, pages, d.url, cards, used);
-    if (pointed.added) written.scenes = await rehearsed(pointed.scenes);
+    if (pointed.added) written.scenes = await rehearsed(withCamera(pointed.scenes, cards));
     // What became of the writer's steps, for the logs: numbers only.
     console.log("Demo written", { scenes: written.scenes.length, written: asked, kept: count(written.scenes), pages: pages.length });
   } catch (e) {

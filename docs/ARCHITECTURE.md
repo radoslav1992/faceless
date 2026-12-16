@@ -357,7 +357,10 @@ of the owner's, `POST /api/story/draft` takes what they want shown (`prompt`, op
    with the ones that fail; `withoutFailed` takes them out (and a zoom out left without its zoom).
 A scene that shows the app and points at nothing (the writer gave it no step, or its steps failed) gets a heading
 of the page open at that moment scrolled to and highlighted or zoomed in on (`withPointers`), and what was added is
-rehearsed once more: no demo comes out as a page that only scrolls by. The jobs name one `session` and share one
+rehearsed once more: no demo comes out as a page that only scrolls by. And the camera is put to work whatever the
+writer chose (`withCamera`: left to itself it draws brief boxes and never moves in): the box of a scene's last
+highlight stays while the rest of its words are said, and where they leave the time the camera then moves in on that
+same thing, coming back out as the next scene starts. The jobs name one `session` and share one
 recorder, which takes nobody else's job afterwards and is let go when the draft is written. The draft opens in
 the editor like any other; about a minute, while the person waits. Nothing is recorded or charged. With **My own
 narration** the owner's exact words are split into scenes and they add the steps themselves.

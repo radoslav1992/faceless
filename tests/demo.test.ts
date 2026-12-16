@@ -9,7 +9,7 @@ import { mergeScenes, splitScene } from "../shared/story";
 import { videoCredits, voiceCredits } from "../shared/credits";
 import { apiTemplateIds, isTest, openTemplateIds, seriesTemplates } from "../shared/templates";
 import { ALIGNMENT_URL } from "../server/providers/elevenlabs";
-import { acceptDemo, withoutFailed, withPointers } from "../server/demo-writer";
+import { acceptDemo, withCamera, withoutFailed, withPointers } from "../server/demo-writer";
 
 // Product demos (shared/demo.ts): a web app recorded while its narration is said. The spec's rules and price, what
 // the recorder accepts (recorder/record.cjs), and the run: the voice, then the recording on the voice's clock, kept
@@ -365,6 +365,31 @@ describe("a demo written for the owner", () => {
     expect(withPointers(scenes, pages, APP, { intro: true, outro: true }, used).added).toBe(0);
   });
 
+  it("puts the camera to work: the box stays for the scene's words, then the camera moves in and comes back out as the next scene starts", () => {
+    // What the writer gave a real demo: boxes, scrolling and page changes, and not one zoom.
+    const h = (value: string) => ({ do: "highlight" as const, target: { by: "text" as const, value }, seconds: 1.6 });
+    const to = (value: string) => ({ do: "scroll" as const, target: { by: "text" as const, value }, y: 0 });
+    const written = [
+      { text: "Want to grow a faceless channel without lifting a finger?", steps: [] },
+      { text: "Hookstreak Shorts writes, narrates, illustrates, and subtitles short videos on your schedule.", steps: [h("Grow a faceless channel"), to("Made for every niche"), h("Made for every niche")] },
+      { text: "Pick from 26 formats across niches like scary stories, POV, and fun facts.", steps: [h("All 26")] },
+      { text: "Explore 18 AI video tools that turn story ideas or scripts into narrated vertical videos.", steps: [{ do: "goto" as const, url: "/tools" }, h("All tools 18")] },
+      { text: "Short.", steps: [h("Tools")] },
+      { text: "Try Hookstreak Shorts with a free trial at hookstreak.app.", steps: [] },
+    ];
+    const filmed = withCamera(written, { intro: true, outro: true });
+    const out = { do: "zoom", target: { by: "text", value: "" }, scale: 1.6 };
+    expect(filmed.map((s) => s.steps.map((x) => x.do))).toEqual([[], ["highlight", "scroll", "highlight", "zoom"], ["zoom", "highlight", "zoom"], ["zoom", "goto", "highlight", "zoom"], ["zoom", "highlight"], []]);
+    // The last box of a scene is held; the camera moves in on that very thing.
+    expect(filmed[1].steps.slice(2)).toEqual([{ ...h("Made for every niche"), seconds: 4.5 }, { do: "zoom", target: { by: "text", value: "Made for every niche" }, scale: 1.5 }]);
+    expect((filmed[1].steps[0] as any).seconds).toBe(1.6);
+    expect([filmed[2].steps[0], filmed[3].steps[0], filmed[4].steps[0]]).toEqual([out, out, out]);
+    // A scene whose words leave no time is not zoomed in on; one the writer zoomed itself is left as written.
+    expect(filmed[4].steps[1]).toEqual({ ...h("Tools"), seconds: 1.8 });
+    const own = [written[0], { text: written[1].text, steps: [h("A"), { do: "zoom" as const, target: { by: "text" as const, value: "B" }, scale: 2 }] }, { text: written[2].text, steps: [{ do: "zoom" as const, target: { by: "text" as const, value: "" }, scale: 1.6 }, h("C")] }, written[5]];
+    expect(withCamera(own, { intro: true, outro: true }).map((s) => s.steps.map((x) => x.do))).toEqual([[], ["highlight", "zoom"], ["zoom", "highlight"], []]);
+  });
+
   it("looks at the site, writes from its pages as data, rehearses on the same recorder and drafts what works", async () => {
     // The site has no "Start now" button: a rehearsal sees every step that points at it fail.
     const failing = (job: any) => job.scenes.flatMap((s: any, scene: number) => s.steps.flatMap((x: any, step: number) => (x.target?.value === "Start now" ? [{ scene, step, code: "DEMO_STEP" }] : [])));
@@ -379,8 +404,9 @@ describe("a demo written for the owner", () => {
     expect(spec.scenes.map((s) => s.text)).toEqual(answer.scenes.map((s) => s.text));
     // The step the rehearsal saw fail is gone and the rest are the writer's; the scene it left pointing at nothing
     // points at a heading of the page open by then (the pricing page), which was tried too.
+    // The box stays for the scene's words (withCamera; they are too few here for the camera to move in as well).
     expect(spec.scenes.map((s) => s.steps!.map((x) => x.do))).toEqual([["highlight", "zoom"], ["zoom", "type", "click"], ["goto"], ["scroll", "highlight"]]);
-    expect(spec.scenes[3].steps![1]).toEqual({ do: "highlight", target: { by: "text", value: "Simple pricing" }, seconds: 1.6 });
+    expect(spec.scenes[3].steps![1]).toEqual({ do: "highlight", target: { by: "text", value: "Simple pricing" }, seconds: 1.8 });
     expect(specCredits(spec, true)).toBeGreaterThan(0);
     // The jobs of one session on one recorder: the look, the rehearsal of the steps, and one more of what was added;
     // then the recorder is let go.
