@@ -81,12 +81,15 @@ heading receives focus and the title updates; icons beside text are `aria-hidden
   Business, About, FAQ) and *Log in* / *Free trial* (or *Dashboard* when signed in); under 960px the links move into a
   left drawer. The footer has Product (Video tools, Art styles, Pricing, MCP Connection, API access), Company (About,
   Business, FAQ, Contact) and Legal (Terms of Use, Privacy Policy).
-- **Home** (`/`): the hero ("Grow a faceless channel without lifting a finger", *Start for free* and *Browse video
-  tools*, "Free trial · no card needed · cancel any time") over a reel of sample phones; *How it works* in three steps
-  (pick a style, shape the draft, stay consistent); *Try it*, a live storytime preview (title, story, caption colour,
-  four CSS-animated backgrounds) that carries the draft into Create, after sign-up if needed; the gallery of faceless
-  styles; *Why creators switch*, comparing hiring editors and making every video yourself with Hookstreak Shorts; the plan
-  cards; FAQ; a call-to-action band.
+- **Home** (`/`): the hero, "Grow a faceless channel without lifting a finger" with *Start for free* and the trial's terms,
+  beside one large player of real examples (Admin → Examples): the covers next to it choose what plays, the speaker turns
+  its sound on. Up to 900px wide the videos are a row to swipe under the button, so real videos are on a phone's first
+  screen. Then the gallery of faceless styles; three numbered steps beside a drawing of the app with the examples' covers;
+  *What you can count on*, six promises beside a picture of the real editor (`landing-editor.webp`, one in each site's
+  public folder: take it again when the editor changes); *Try it*, a live storytime preview (title, story, caption colour,
+  four CSS-animated backgrounds) that carries the draft into Create, after sign-up if needed; the plan cards (on a phone a
+  short row each, the lists are on Pricing); FAQ; a call-to-action band. Section headings are plain: only the hero's has lime.
+  On phones the header keeps *Free trial* in sight, beside the menu.
 - **Tools** (`/tools`, `/tools/:slug`): one page per template with a `tool` entry (18: text to video, scary story,
   story, POV, brainrot mashup, storytime, motivation, bedtime stories, myths, history, unsolved mysteries, fun facts,
   space, animals, psychology, explainers, philosophy, life tips), each a hero with a short form that opens Create with

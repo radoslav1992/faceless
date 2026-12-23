@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useSyncExternalStore, type ComponentType, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, type ComponentType, type CSSProperties, type ReactNode } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { ArrowLeft, Pause, Play, Undo2 } from "lucide-react";
+import { useMedia } from "../media";
 import { onFrame } from "./caption-canvas";
 import { clockText, type StoryPlayer } from "./story-model";
 import "./phone-editor.css";
@@ -10,13 +11,8 @@ import "./phone-editor.css";
 // time is open in the panel above the toolbar. StoryEditor gives it its parts, the same ones as beside it on a desktop.
 
 const PHONE = "(max-width: 760px)";
-const watch = (changed: () => void) => {
-  const m = window.matchMedia?.(PHONE);
-  m?.addEventListener("change", changed);
-  return () => m?.removeEventListener("change", changed);
-};
 /** Whether the screen is a phone's: the editor takes all of it. */
-export const usePhone = () => useSyncExternalStore(watch, () => !!window.matchMedia?.(PHONE).matches, () => false);
+export const usePhone = () => useMedia(PHONE);
 
 /**
  * The editor over its page, as a place of its own in the browser's history (?edit=1): the phone's back gesture closes
