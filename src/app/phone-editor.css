@@ -46,6 +46,7 @@ html:has(.phone-editor) .toasts { top: 62px; }
 .pe-panel .editor-section + .editor-section, .pe-panel .inspector + .editor-section { border-top: 1px solid var(--line); padding-top: 16px; }
 .pe-panel .st-timeline { border: 0; padding: 0; background: none; }
 .pe-panel .tl-play, .pe-panel .tl-timecode { display: none; }
+.pe-panel .st-timeline-bar .chip { flex: 0 1 auto; white-space: normal; }
 /* Under 16px, a phone zooms the page in when a field is tapped. */
 .pe-panel .input, .pe-panel .textarea, .pe-panel .select, .pe-panel .story-inspector .textarea { font-size: 16px; }
 .pe-panel .btn.sm, .pe-panel .word-chip, .pe-panel .small-seg button { min-height: 38px; }

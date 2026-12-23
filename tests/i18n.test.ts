@@ -53,6 +53,16 @@ it("keeps the catalog's keys as the code writes them", () => {
   }
 });
 
+// A part glued to a word is dropped as grammar (above): a button's price must never be written that way.
+it("keeps the price on the Bulgarian buttons that spend credits", () => {
+  const say = translator(catalogOf(bg));
+  for (const button of ["Save and make again", "Make again"]) {
+    expect(say(`${button} · 12 credits`)).toMatch(/^[А-Яа-я ]+ · 12 кредита$/);
+    expect(say(`${button} · free`)).toMatch(/^[А-Яа-я ]+ · безплатно$/);
+  }
+  expect(say("New narration · Brian")).toBe("Ново озвучаване · Brian");
+});
+
 // A failed video keeps its reason as English text (videos.render_error); the page translates it when it is shown.
 it("has Bulgarian for every reason a video can fail, with and without the refund", () => {
   const missed: string[] = [], say = translator(catalogOf(bg), (text) => missed.push(text));

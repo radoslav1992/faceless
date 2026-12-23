@@ -57,9 +57,10 @@
 .home-status .bad { color: #ff9a9d; }
 .home-status .spinner { width: 14px; height: 14px; }
 @media (max-width: 520px) {
-  .home-actions { display: grid; grid-template-columns: 1fr 1fr; width: 100%; }
-  .home-actions .primary { grid-column: 1 / -1; }
-  .home-actions .btn { padding-inline: 12px; }
+  /* Two halves, or a row each where the words need it (Bulgarian). */
+  .home-actions { width: 100%; }
+  .home-actions .btn { flex: 1 1 40%; padding-inline: 12px; white-space: nowrap; }
+  .home-actions .primary { flex-basis: 100%; }
 }
 .video-card { display: flex; flex-direction: column; gap: 8px; text-decoration: none; color: var(--text); min-width: 0; }
 .video-card .cover { position: relative; aspect-ratio: 9 / 16; border-radius: 16px; overflow: hidden; background: var(--surface-2); border: 1px solid var(--line); transition: border-color 0.15s, transform 0.15s; }
