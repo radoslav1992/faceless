@@ -110,7 +110,7 @@ export function SoundSection({ spec, onChange, library }: { spec: StorySpec; onC
             {spec.backdrop && <span className="hint">Not played over a background clip: the picture doesn't change between scenes.</span>}
           </div>
           <p className="small muted" style={{ margin: 0 }}>
-            {withSound ? `${withSound} scene${withSound === 1 ? " has its" : "s have their"} own sound.` : "No scene has its own sound."} Choose a scene above to add, change or remove its sound.
+            {withSound ? `${withSound} scene${withSound === 1 ? " has its" : "s have their"} own sound.` : "No scene has its own sound."} Choose a scene to add, change or remove its sound.
           </p>
           <label className="field story-volume"><span className="small">Volume: {Math.round(sounds.volume * 100)}%</span>
             <input type="range" min={0} max={1} step={0.05} value={sounds.volume} onChange={(e) => onChange({ ...spec, sounds: { ...sounds, volume: Number(e.target.value) } })} />

@@ -113,8 +113,10 @@ heading receives focus and the title updates; icons beside text are `aria-hidden
   plan), Settings and Admin for administrators, a credits card with a meter and *Upgrade* / *Add credits*, and *Log
   out*. A top bar shows the trial's time left or the plan and credits left, with an *Upgrade* / *Add credits* pill.
   Banners ask to confirm the email, update a failed card or choose a plan after the trial.
-- **Home**: "Let's make your first video" with a few styles for new accounts, videos needing review, what posts next,
-  the series and the latest videos.
+- **Home**: opens on the videos needing review. Above them, one line says how many videos are being made or failed (none:
+  no line), each linking to that filter of Videos. Then "Let's make your first video" with a few styles for new accounts, what
+  posts next, the series and the latest videos (without the ones in review). *Create video* is in the page's head only
+  where the sidebar, which has it, is a drawer.
 - **Create**: choose a faceless style (gallery by category), fill a short brief (topic or script, length, language,
   voice, art style, music), *Write the draft (free)*, then edit it in the video editor and press *Make video · N
   credits*. Nothing is made or charged before that.
@@ -124,6 +126,14 @@ heading receives focus and the title updates; icons beside text are `aria-hidden
   in one place are drawn alike), and for administrators the clip model; the transition in); the timeline of the voice with
   scene edges that snap to pauses between words; sections for the background clip, on-screen title, subtitles (21
   live style samples), music, and *Plan and price*, whose button is the only thing that spends credits.
+- **The video editor on a phone** (up to 760px wide: `PhoneEditor.tsx`, `phone-editor.css`): the same parts as one screen
+  that doesn't scroll. At the top: back, undo, and the lime button with its price (*Make video · 3 credits*, *Make again ·
+  free*, *Save*). Then the preview with its play button and time, the scenes as a strip of thumbnails with their lengths,
+  and a panel with one tool open at a time, chosen in the toolbar at the bottom, which scrolls sideways: Words, Picture,
+  Subtitles, Sound, Title, Timing (the timeline), Presenter, Background, Post text and Price; a product demo has Steps
+  instead of Picture, and The app. Tools that change nothing in the preview take its place. While the keyboard is open,
+  only the preview and the field show. The editor has its own place in the history (`?edit=1`), so the phone's back
+  gesture closes it and the changes stay: a video's page then says they aren't saved, and the brief offers the draft.
 - **Clips** (`/app/clips`, `Clips.tsx`): the owner's long videos as 16:9 cards with where each stands (Checking,
   Listening, *N moments*, clips made), an upload button and a drop zone. **A video's clips page** has *Find clips*
   (how many, how long, an optional topic; the price when a long video must be transcribed first), the moments as cards
@@ -137,7 +147,7 @@ heading receives focus and the title updates; icons beside text are `aria-hidden
   for a fixed crop or a split the source picture with each window as a draggable box (lime on top, cyan below), its
   zoom and the split's ratio; captions (position and style), the hook title (text, 3 s / 5 s / whole clip), music and
   the post text.
-- **Videos** (`/app/videos`): a grid of 9:16 video cards filtered by All, Being made, To review, Ready and Failed.
+- **Videos** (`/app/videos`): a grid of 9:16 video cards (two in a row on phones) filtered by All, Being made, To review, Ready and Failed.
   **A video's page** shows the player beside its posts (post now or later, privately where possible, retry), review
   (approve / reject), the editor, a retry for a failed render and delete.
 - **Series** (`/app/series`): series cards with their latest cover; **New series** is a four-step wizard (Style;

@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, Check, Copy, Download, Languages, RotateCcw, Send, Trash2, X } from "lucide-react";
+import { ArrowLeft, Check, Copy, Download, Languages, Pencil, RotateCcw, Send, Trash2, X } from "lucide-react";
 import { del, errorText, fileUrl, newKey, post, put, useApi, useAuth, usePoll, when, type Account, type Publication, type Video } from "../lib";
 import { useToast } from "../ui";
 import { ConfirmDialog } from "./pickers";
 import { VideoEditor } from "./EditVideo";
+import { usePhoneEditor } from "./PhoneEditor";
 import { TranslateDialog } from "./Translate";
 import { HighlightEditor } from "./clip-editor";
 import { MadeForKids, PlatformBadge, PublicationLine, StatusChip, making, phaseText } from "./video-ui";
@@ -135,9 +136,13 @@ export function VideoPage() {
   const [confirm, setConfirm] = useState(false);
   const [translating, setTranslating] = useState(false);
   const [key, setKey] = useState(newKey);
+  const editor = usePhoneEditor();
   usePoll(() => { void reload(); }, 5000, !!video && making(video));
   // The editor starts from the stored spec, and again whenever a run changed it (a new revision).
   useEffect(() => { if (video?.spec) setSpec(video.spec); }, [video?.revision, video?.renderStatus]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Being made (again), it can't be edited: back to its page, where it is followed.
+  const closed = editor.open && !!video && making(video);
+  useEffect(() => { if (closed) editor.hide(); }, [closed]); // eslint-disable-line react-hooks/exhaustive-deps -- once
   const changed = !!spec && !!video?.spec && JSON.stringify(spec) !== JSON.stringify(video.spec);
   const rerender = !!spec && !!video?.spec && visualPart(spec) !== visualPart(video.spec);
   // A video never made (its first run failed and was refunded) costs what a new one does, as the server charges.
@@ -176,6 +181,21 @@ export function VideoPage() {
       await refresh();
     } catch (e) { toast(errorText(e), "bad"); }
   };
+  const left = user ? Math.max(0, user.limit - user.used) : null;
+  const before = video.videoAssetId && video.spec?.format === "story" ? video.spec : undefined;
+  const undo = () => setSpec(video.spec!);
+  // On a phone the story editor is a screen of its own, opened from the page.
+  const apart = editor.phone && spec.format === "story";
+  const price = cost ? ` · ${creditsLabel(cost)}` : " · free";
+  const saveButton = (
+    <button type="button" className="btn primary" disabled={!changed || saving || making(video)} onClick={save}>
+      {saving ? <span className="spinner" aria-hidden="true" /> : null}{!rerender ? "Save" : editor.phone ? `Make again${price}` : `Save and make again${price}`}
+    </button>
+  );
+  if (editor.open && spec.format === "story" && !making(video)) return (
+    <VideoEditor spec={spec} onChange={(next: StorySpec) => setSpec(next)} initial={false} before={before} renderedSeconds={video.duration || undefined} creditsLeft={left}
+      phone={{ title: spec.title || video.title || video.hook || "Untitled video", backLabel: "Back to the video", onBack: editor.hide, onUndo: changed ? undo : undefined, action: saveButton }} />
+  );
   return (
     <div className="page create">
       <div className="page-head">
@@ -193,11 +213,20 @@ export function VideoPage() {
               <button type="button" className="btn primary" onClick={() => review("approve")}><Check size={16} aria-hidden="true" /> Approve</button>
             </>
           )}
+          {apart && !making(video) && <button type="button" className="btn edit-video" onClick={editor.show}><Pencil size={16} aria-hidden="true" /> Edit</button>}
           {video.videoAssetId && video.renderStatus === "ready" && video.spec?.format === "story" && <button type="button" className="btn" onClick={() => setTranslating(true)}><Languages size={16} aria-hidden="true" /> Translate</button>}
           {video.videoAssetId && video.renderStatus === "ready" && <a className="btn" href={`${fileUrl(video.videoAssetId)}?download=1`}><Download size={16} aria-hidden="true" /> Download</a>}
           <button type="button" className="btn ghost danger" onClick={() => setConfirm(true)} aria-label="Delete video"><Trash2 size={16} aria-hidden="true" /></button>
         </div>
       </div>
+
+      {apart && changed && !making(video) && (
+        <div className="notice row wrap" style={{ gap: 10, marginBottom: 20 }}>
+          <span style={{ flexBasis: "100%" }}>Your changes aren't saved yet.</span>
+          <button type="button" className="btn ghost" onClick={undo}>Undo changes</button>
+          {saveButton}
+        </div>
+      )}
 
       <div className="video-top">
         <div className="phone-frame">
@@ -211,20 +240,18 @@ export function VideoPage() {
         <PostPanel video={video} onDone={() => void reload()} />
       </div>
 
-      <section className="stack" style={{ marginTop: 32 }}>
+      {!apart && <section className="stack" style={{ marginTop: 32 }}>
         <div className="row between wrap">
           <div><h2 style={{ fontSize: 22 }}>Edit</h2><p className="muted small">{making(video) ? "You can edit once it's made." : clip ? "Trim the moment, change the layout, captions, title or music." : "Change the words, pictures, voice, title, subtitles, music or sound effects."}</p></div>
           <div className="toolbar">
-            {changed && <button type="button" className="btn ghost" onClick={() => setSpec(video.spec!)}>Undo changes</button>}
-            <button type="button" className="btn primary" disabled={!changed || saving || making(video)} onClick={save}>
-              {saving ? <span className="spinner" aria-hidden="true" /> : null}{rerender ? `Save and make again${cost ? ` · ${creditsLabel(cost)}` : " · free"}` : "Save"}
-            </button>
+            {changed && <button type="button" className="btn ghost" onClick={undo}>Undo changes</button>}
+            {saveButton}
           </div>
         </div>
         {!making(video) && (spec.format === "highlight"
           ? <HighlightEditor spec={spec} onChange={(next: HighlightSpec) => setSpec(next)} />
-          : <VideoEditor spec={spec} onChange={(next: StorySpec) => setSpec(next)} initial={false} before={video.videoAssetId && video.spec?.format === "story" ? (video.spec as StorySpec) : undefined} renderedSeconds={video.duration || undefined} creditsLeft={user ? Math.max(0, user.limit - user.used) : null} />)}
-      </section>
+          : <VideoEditor spec={spec} onChange={(next: StorySpec) => setSpec(next)} initial={false} before={before} renderedSeconds={video.duration || undefined} creditsLeft={left} />)}
+      </section>}
       {translating && <TranslateDialog video={video} onClose={() => setTranslating(false)} />}
       {confirm && (
         <ConfirmDialog title="Delete this video?" onClose={() => setConfirm(false)} onConfirm={async () => { await del(`/videos/${video.id}`); navigate("/app/videos"); }}>

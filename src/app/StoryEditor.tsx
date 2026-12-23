@@ -1,12 +1,16 @@
 import { SITE } from "../../shared/site";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Clapperboard, Film, Image as ImageIcon, Library, Merge, RefreshCw, Scissors, Sparkles, Star, Trash2, Type, Wand2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  AppWindow, AudioLines, Captions, Clapperboard, Coins, Film, Heading, Image as ImageIcon, Library, Merge, MousePointerClick, Music, RefreshCw, Scissors, Send, Sparkles, Star, TextCursorInput, Trash2, Type,
+  UserRound, Wand2,
+} from "lucide-react";
 import { api, errorText, fileUrl, post, useAuth, useAvatars, useVoices, type Asset, type LibraryItem } from "../lib";
 import { Switch, useToast } from "../ui";
 import { CaptionStylePicker, EditorSection } from "./CaptionPickers";
 import { LibraryPicker, MediaPicker, PlayButton, useOfferedVoice, usePreviewAudio, VoiceSelect } from "./pickers";
 import { StoryPreview, type ScenePicture } from "./StoryPreview";
 import { StoryTimeline } from "./StoryTimeline";
+import { PhoneEditor, type PhoneFrame, type PhoneTool } from "./PhoneEditor";
 import { StoryStylePicker } from "./StoryStyles";
 import { PresenterSection } from "./presenter-ui";
 import { SceneSound, SoundSection, useSoundLibrary } from "./sound-ui";
@@ -21,7 +25,7 @@ import { DemoSection, DemoSteps } from "./demo-ui";
 import { shotSeconds, takeKey } from "../../shared/drama";
 import { presenterLayoutInfo, presenterQualityInfo } from "../../shared/presenter";
 import {
-  clipFor, normWord, placeOf, storyLengths, storyScript, storyStyles, storyTransitions, textWords, transitionInfo, voiceToneNames, voiceTones, STORY_MAX_CHARS, STORY_MAX_SCENES,
+  FPS, clipFor, normWord, placeOf, storyLengths, storyScript, storyStyles, storyTransitions, textWords, transitionInfo, voiceToneNames, voiceTones, STORY_MAX_CHARS, STORY_MAX_SCENES,
   STORY_MAX_SECONDS, type SceneSource, type StoryScene, type StoryStyle, type StoryTransition,
 } from "../../shared/story";
 import { styledCaptions } from "../../shared/captions";
@@ -37,7 +41,7 @@ import "./story.css";
 // The video editor: the preview and the selected scene, the timeline of the whole voice, the on-screen title, the
 // presenter, the subtitles, the background clip, the music, the sound effects, and the plan with its exact price. Nothing is paid until
 // the video is made: then its run makes what is still missing (the voice, AI pictures, AI clips, the presenter),
-// refunded if it fails.
+// refunded if it fails. On a phone the same parts are one screen, a tool at a time (PhoneEditor.tsx).
 
 type Known = { url: string; kind: "image" | "video"; duration: number; name: string };
 /** What the editor knows of a library clip or picture. */
@@ -82,7 +86,7 @@ function useStoryMedia(spec: StorySpec) {
   return { known, remember, picture };
 }
 
-export function StoryEditor({ spec, onChange, initial, before, upload, renderedSeconds, creditsLeft, music, onMusic, backdrop, onBackdrop }: {
+export function StoryEditor({ spec, onChange, initial, before, upload, renderedSeconds, creditsLeft, music, onMusic, backdrop, onBackdrop, post: postText, phone }: {
   spec: StorySpec; onChange: (spec: StorySpec) => void;
   /** The made video as it is stored: an edit is priced against it, and a scene's first redo is free, for a few scenes (freeRedos). */
   before?: StorySpec;
@@ -97,6 +101,10 @@ export function StoryEditor({ spec, onChange, initial, before, upload, renderedS
   music: string | null; onMusic: () => void;
   /** The background clip (a library clip), if any: its name and where it plays; `onBackdrop` opens the clip picker. */
   backdrop: { name: string; url: string; duration: number } | null; onBackdrop: () => void;
+  /** On a phone: the post's title, description and hashtags, a tool of its own (EditVideo.tsx). */
+  post?: ReactNode;
+  /** On a phone: what stands around the editor, which takes the whole screen. */
+  phone?: PhoneFrame;
 }) {
   const clock = useStoryClock(spec, upload, renderedSeconds);
   const segments = useMemo(() => segmentsOf(spec, clock.timing), [spec, clock.timing]);
@@ -108,10 +116,11 @@ export function StoryEditor({ spec, onChange, initial, before, upload, renderedS
   // inspector and its edits act on the scene it shows.
   const selected = sceneIndex(chosen, spec.scenes.length);
   const [picker, setPicker] = useState<null | "image" | "video" | "library">(null);
+  const [tool, setTool] = useState("words");
   const audio = usePreviewAudio();
   const scene = spec.scenes[selected];
   const timed = clock.timing.scenes;
-  const { byId: avatarById } = useAvatars();
+  const { byId: avatarById, avatars } = useAvatars();
   const avatar = spec.presenter ? avatarById(spec.presenter.avatarId) : undefined;
   // The presenter's scenes play its video at the voice's time (made for these words), else show the avatar.
   const presenterPicture = useMemo((): ScenePicture | null => {
@@ -156,12 +165,133 @@ export function StoryEditor({ spec, onChange, initial, before, upload, renderedS
   const voiceLabel = film ? `The shots' own sound${filmClock(spec) ? "" : " · made with the video"}`
     : spec.narration.kind === "upload" ? `Your recording · ${clockText(clock.duration)}` : `AI voice · ${voiceName}${clock.source === "estimate" ? " · made with the video" : ""}`;
   const long = clock.duration > STORY_MAX_SECONDS;
+  // The editor's parts: under each other beside a wide preview, or a tool at a time on a phone.
+  const preview = (
+    <StoryPreview segments={segments} scenes={timed} pictures={pictures} captions={captions} headline={headline} player={player} audioUrl={audioUrl}
+      label={`Preview of the narrated video, ${spec.scenes.length} scenes, ${clockText(clock.duration)}`} />
+  );
+  const inspector = (part?: ScenePart) => (
+    <SceneInspector part={part} spec={spec} index={selected} scene={scene} seconds={timed[selected] ? timed[selected].end - timed[selected].start : 0}
+      known={media.known} onChange={setScene} pick={setPicker} initial={initial} before={before} allClips={allClips} presenter={avatar?.name ?? "The presenter"}
+      sounds={sounds} onSpec={onChange}
+      onSplit={(at) => setScenes(splitScene(spec.scenes, selected, at))}
+      onMerge={() => setScenes(mergeScenes(spec.scenes, selected))}
+      onDelete={() => { setScenes(spec.scenes.filter((_, i) => i !== selected)); setSelected(Math.max(0, selected - 1)); }} />
+  );
+  const timeline = (
+    <StoryTimeline timing={clock.timing} segments={segments} duration={clock.duration} pictures={pictures} thumbs={thumbs} selected={selected} player={player}
+      estimated={clock.source === "estimate"} estimatedNote={film ? "Estimated times until the shots are made" : undefined} voiceLabel={voiceLabel} music={music} onMusic={onMusic}
+      onSelect={setSelected} onMoveEdge={(k, first) => setScenes(moveEdge(spec.scenes, k, first))} />
+  );
+  const tooLong = long && <p className="notice bad">This voice is {clockText(clock.duration)} long: a video can be up to 3 minutes. Shorten the script or the recording.</p>;
+  const titleSection = (
+    <EditorSection title="On-screen title" hint="A line at the top: a POV line or a creature's name all along, or a title card for the first seconds."
+      action={<button type="button" className="btn sm" onClick={() => onChange({ ...spec, headline: spec.headline ? null : headlineFor(spec.kind, spec.title || storyScript(spec.scenes).split(/(?<=[.!?])\s/)[0] || "Title") })}>
+        <Type size={14} aria-hidden="true" /> {spec.headline ? "Remove" : "Add title"}
+      </button>}>
+      {spec.headline && (
+        <div className="row wrap" style={{ gap: 10, alignItems: "end" }}>
+          <label className="field grow"><span className="small">Text</span>
+            <input className="input" maxLength={140} value={spec.headline.text} onChange={(e) => onChange({ ...spec, headline: { ...spec.headline!, text: e.target.value } })} />
+          </label>
+          <label className="field"><span className="small">Shown</span>
+            <select className="select" value={spec.headline.seconds} onChange={(e) => onChange({ ...spec, headline: { ...spec.headline!, seconds: Number(e.target.value) } })}>
+              {[0, 2, 3, 4, 5, 8].map((n) => <option key={n} value={n}>{n ? `First ${n} s` : "Whole video"}</option>)}
+            </select>
+          </label>
+          <label className="field"><span className="small">Look</span>
+            <select className="select" value={spec.headline.look.background ? "card" : spec.headline.look.color === "#ffe14d" ? "loud" : "plain"}
+              onChange={(e) => onChange({ ...spec, headline: { ...spec.headline!, look: headlineFor(e.target.value === "card" ? "story" : e.target.value === "loud" ? "mashup" : "pov", "x")!.look } })}>
+              <option value="card">White card</option><option value="plain">White outline</option><option value="loud">Big yellow</option>
+            </select>
+          </label>
+        </div>
+      )}
+    </EditorSection>
+  );
+  // An ad filmed in one shot (shared/ad.ts): its one clip plays behind the whole video; filming it again is new AI work.
+  const filmSection = oneShotOf(spec.product?.model) && (
+    <EditorSection title="The ad's film" hint="One clip, filmed from your photos and the shots' descriptions, plays behind the whole ad with its own sound."
+      action={spec.backdrop ? <button type="button" className="btn sm" onClick={() => onChange({ ...spec, backdrop: null })}><Film size={14} aria-hidden="true" /> Film it again</button> : undefined}>
+      <p className="muted small">{spec.backdrop ? "Changing a shot's description changes the film only when it is filmed again." : "It is filmed when the video is made, after the voice, and as long as the voice."}</p>
+    </EditorSection>
+  );
+  // A film's shots speak for themselves: no presenter, and no clip behind them. Nor does a product ad (shared/ad.ts),
+  // which is made of filmed shots, nor a demo, which shows the app.
+  const plain = !film && !spec.product && !spec.demo;
+  const backgroundSection = plain && (
+    <EditorSection title="Background clip" hint="One clip loops behind the whole video instead of a picture per scene (storytime). No AI pictures are made."
+      action={spec.backdrop
+        ? <button type="button" className="btn sm ghost" onClick={() => onChange({ ...spec, backdrop: null })}>Use pictures</button>
+        : <button type="button" className="btn sm" onClick={onBackdrop}><Film size={14} aria-hidden="true" /> Choose clip</button>}>
+      {spec.backdrop && <div className="row wrap" style={{ gap: 8 }}><span className="small">{backdrop?.name || "Library clip"}</span><button type="button" className="btn sm" onClick={onBackdrop}>Swap</button></div>}
+    </EditorSection>
+  );
+  const subtitles = (
+    <EditorSection title="Subtitles" hint="Word by word over the whole voice. Key word: Title Case, one key word per line in lime."
+      action={<Switch checked={spec.captions.enabled} onChange={(enabled) => onChange({ ...spec, captions: { ...spec.captions, enabled } })} label="Show subtitles" />}>
+      {spec.captions.enabled && <CaptionStylePicker label="Subtitle style" value={spec.captions.style} onChange={(style) => onChange({ ...spec, captions: { ...spec.captions, style } })} />}
+    </EditorSection>
+  );
+  const musicSection = spec.music && (
+    <EditorSection title="Music" hint="Plays under the whole voice, lowered so every word stays clear. You hear it in the made video, not in the preview."
+      action={<button type="button" className="btn sm ghost" onClick={() => onChange({ ...spec, music: null })}>Remove</button>}>
+      <div className="music-track">
+        <PlayButton playing={audio.playing === "music"} onClick={() => audio.toggle("music", `/api/library/${spec.music!.trackId}/file`)} label={music || "the music"} />
+        <span className="grow small name">{music}</span>
+        <button type="button" className="btn sm" onClick={() => { audio.stop(); onMusic(); }}>Swap</button>
+      </div>
+      <label className="field story-volume"><span className="small">Volume: {Math.round(spec.music.volume * 100)}%</span>
+        <input type="range" min={0} max={1} step={0.05} value={spec.music.volume} onChange={(e) => onChange({ ...spec, music: { ...spec.music!, volume: Number(e.target.value) } })} />
+      </label>
+    </EditorSection>
+  );
+  const plan = (
+    <StoryPlan spec={spec} creditsLeft={creditsLeft} music={music} initial={initial} before={before} recordingSeconds={spec.narration.kind === "upload" ? clock.duration : undefined} />
+  );
+  const pickers = <>
+    {picker === "library" && <LibraryPicker kind="scene" onClose={() => setPicker(null)}
+      onPick={(i) => { media.remember(i.id, libraryKnown(i)); setScene({ source: "library", libraryId: i.id, assetId: undefined }); setPicker(null); }} />}
+    {(picker === "image" || picker === "video") && <MediaPicker type={picker} allowUpload onClose={() => setPicker(null)}
+      onPick={(a) => { media.remember(a.id, { url: a.url, kind: a.mime.startsWith("video/") ? "video" : "image", duration: a.duration, name: a.name }); setScene({ source: "own", assetId: a.id, libraryId: undefined }); setPicker(null); }} />}
+  </>;
+  if (phone) {
+    const tools: (PhoneTool | false)[] = [
+      { id: "words", name: "Words", icon: TextCursorInput, keep: true, panel: <>{inspector("words")}{phone.words}</> },
+      spec.demo ? { id: "picture", name: "Steps", icon: MousePointerClick, over: demoRecorded(spec) ? undefined : "preview", panel: inspector("picture") } : { id: "picture", name: "Picture", icon: ImageIcon, panel: inspector("picture") },
+      { id: "subtitles", name: "Subtitles", icon: Captions, panel: subtitles },
+      { id: "sound", name: spec.demo ? "Music" : "Sound", icon: Music, panel: <>
+        {!spec.demo && inspector("sound")}
+        {musicSection || <EditorSection title="Music" hint="No background music." action={<button type="button" className="btn sm" onClick={onMusic}>Add music</button>} />}
+        {!spec.demo && <SoundSection spec={spec} onChange={onChange} library={sounds} />}
+      </> },
+      !!spec.demo && { id: "app", name: "The app", icon: AppWindow, over: "all", panel: <DemoSection spec={spec} onChange={onChange} /> },
+      { id: "title", name: "Title", icon: Heading, panel: titleSection },
+      { id: "timing", name: "Timing", icon: AudioLines, panel: <>{tooLong}{timeline}</> },
+      plain && (!!spec.presenter || avatars.length > 0) && { id: "presenter", name: "Presenter", icon: UserRound, over: "all", panel: <PresenterSection spec={spec} onChange={onChange} /> },
+      !!(filmSection || backgroundSection) && { id: "background", name: filmSection ? "The film" : "Background", icon: Film, panel: filmSection || backgroundSection },
+      { id: "post", name: "Post text", icon: Send, over: "all", panel: postText },
+      { id: "price", name: "Price", icon: Coins, over: "all", panel: <>{tooLong}{plan}</> },
+    ];
+    // A scene is shown once its transition is over: the preview is what a tap on the strip asks to see.
+    const sceneShown = (i: number) => {
+      const seg = segments.find((x) => x.scene === i);
+      return Math.min(timed[i].end - 0.05, Math.max(timed[i].start, seg?.transition ? (seg.from + seg.transition.frames) / FPS : 0) + 0.05);
+    };
+    return (
+      <>
+        <PhoneEditor frame={phone} preview={preview} player={player} selected={selected} tool={tool} onTool={setTool} tools={tools.filter((t) => !!t)}
+          scenes={timed.map((s, i) => ({ start: s.start, end: s.end, thumb: thumbs[i], text: spec.scenes[i]?.text ?? "" }))}
+          onSelect={(i) => { setSelected(i); player.seek(sceneShown(i)); }} />
+        {pickers}
+      </>
+    );
+  }
   return (
     <div className="story-editor">
       <div className="preview-grid story-grid">
         <div className="preview-phone">
-          <StoryPreview segments={segments} scenes={timed} pictures={pictures} captions={captions} headline={headline} player={player} audioUrl={audioUrl}
-            label={`Preview of the narrated video, ${spec.scenes.length} scenes, ${clockText(clock.duration)}`} />
+          {preview}
           <p className="muted small story-note">{spec.demo
             ? (demoRecorded(spec) ? "The preview plays the recording with the voice and the subtitles; the music plays in the made video." : "The app is recorded when the video is made. Until then, the preview times the words from the script.")
             : film
@@ -170,79 +300,21 @@ export function StoryEditor({ spec, onChange, initial, before, upload, renderedS
             ? "Until the voice is made, the preview times the words from the script."
             : clock.source === "recording" && !clock.said.length ? "No word timings yet: scenes are spread over the recording and no subtitles are shown." : "The preview plays the voice with the scenes, transitions and subtitles in sync; the music and sound effects play in the made video."}</p>
         </div>
-        <SceneInspector spec={spec} index={selected} scene={scene} seconds={timed[selected] ? timed[selected].end - timed[selected].start : 0}
-          known={media.known} onChange={setScene} pick={setPicker} initial={initial} before={before} allClips={allClips} presenter={avatar?.name ?? "The presenter"}
-          sounds={sounds} onSpec={onChange}
-          onSplit={(at) => setScenes(splitScene(spec.scenes, selected, at))}
-          onMerge={() => setScenes(mergeScenes(spec.scenes, selected))}
-          onDelete={() => { setScenes(spec.scenes.filter((_, i) => i !== selected)); setSelected(Math.max(0, selected - 1)); }} />
+        {inspector()}
       </div>
-      <StoryTimeline timing={clock.timing} segments={segments} duration={clock.duration} pictures={pictures} thumbs={thumbs} selected={selected} player={player}
-        estimated={clock.source === "estimate"} estimatedNote={film ? "Estimated times until the shots are made" : undefined} voiceLabel={voiceLabel} music={music} onMusic={onMusic}
-        onSelect={setSelected} onMoveEdge={(k, first) => setScenes(moveEdge(spec.scenes, k, first))} />
-      {long && <p className="notice bad">This voice is {clockText(clock.duration)} long: a video can be up to 3 minutes. Shorten the script or the recording.</p>}
-      <EditorSection title="On-screen title" hint="A line at the top: a POV line or a creature's name all along, or a title card for the first seconds."
-        action={<button type="button" className="btn sm" onClick={() => onChange({ ...spec, headline: spec.headline ? null : headlineFor(spec.kind, spec.title || storyScript(spec.scenes).split(/(?<=[.!?])\s/)[0] || "Title") })}>
-          <Type size={14} aria-hidden="true" /> {spec.headline ? "Remove" : "Add title"}
-        </button>}>
-        {spec.headline && (
-          <div className="row wrap" style={{ gap: 10, alignItems: "end" }}>
-            <label className="field grow"><span className="small">Text</span>
-              <input className="input" maxLength={140} value={spec.headline.text} onChange={(e) => onChange({ ...spec, headline: { ...spec.headline!, text: e.target.value } })} />
-            </label>
-            <label className="field"><span className="small">Shown</span>
-              <select className="select" value={spec.headline.seconds} onChange={(e) => onChange({ ...spec, headline: { ...spec.headline!, seconds: Number(e.target.value) } })}>
-                {[0, 2, 3, 4, 5, 8].map((n) => <option key={n} value={n}>{n ? `First ${n} s` : "Whole video"}</option>)}
-              </select>
-            </label>
-            <label className="field"><span className="small">Look</span>
-              <select className="select" value={spec.headline.look.background ? "card" : spec.headline.look.color === "#ffe14d" ? "loud" : "plain"}
-                onChange={(e) => onChange({ ...spec, headline: { ...spec.headline!, look: headlineFor(e.target.value === "card" ? "story" : e.target.value === "loud" ? "mashup" : "pov", "x")!.look } })}>
-                <option value="card">White card</option><option value="plain">White outline</option><option value="loud">Big yellow</option>
-              </select>
-            </label>
-          </div>
-        )}
-      </EditorSection>
-      {/* A film's shots speak for themselves: no presenter, and no clip behind them. */}
-      {/* Nor does a product ad (shared/ad.ts), which is made of filmed shots. */}
+      {timeline}
+      {tooLong}
+      {titleSection}
       {spec.demo && <DemoSection spec={spec} onChange={onChange} />}
-      {!film && !spec.product && !spec.demo && <PresenterSection spec={spec} onChange={onChange} />}
-      {/* An ad filmed in one shot (shared/ad.ts): its one clip plays behind the whole video; filming it again is new AI work. */}
-      {oneShotOf(spec.product?.model) && <EditorSection title="The ad's film" hint="One clip, filmed from your photos and the shots' descriptions, plays behind the whole ad with its own sound."
-        action={spec.backdrop ? <button type="button" className="btn sm" onClick={() => onChange({ ...spec, backdrop: null })}><Film size={14} aria-hidden="true" /> Film it again</button> : undefined}>
-        <p className="muted small">{spec.backdrop ? "Changing a shot's description changes the film only when it is filmed again." : "It is filmed when the video is made, after the voice, and as long as the voice."}</p>
-      </EditorSection>}
-      {!film && !spec.product && !spec.demo && <EditorSection title="Background clip" hint="One clip loops behind the whole video instead of a picture per scene (storytime). No AI pictures are made."
-        action={spec.backdrop
-          ? <button type="button" className="btn sm ghost" onClick={() => onChange({ ...spec, backdrop: null })}>Use pictures</button>
-          : <button type="button" className="btn sm" onClick={onBackdrop}><Film size={14} aria-hidden="true" /> Choose clip</button>}>
-        {spec.backdrop && <div className="row wrap" style={{ gap: 8 }}><span className="small">{backdrop?.name || "Library clip"}</span><button type="button" className="btn sm" onClick={onBackdrop}>Swap</button></div>}
-      </EditorSection>}
-      <EditorSection title="Subtitles" hint="Word by word over the whole voice. Key word: Title Case, one key word per line in lime."
-        action={<Switch checked={spec.captions.enabled} onChange={(enabled) => onChange({ ...spec, captions: { ...spec.captions, enabled } })} label="Show subtitles" />}>
-        {spec.captions.enabled && <CaptionStylePicker label="Subtitle style" value={spec.captions.style} onChange={(style) => onChange({ ...spec, captions: { ...spec.captions, style } })} />}
-      </EditorSection>
-      {spec.music && (
-        <EditorSection title="Music" hint="Plays under the whole voice, lowered so every word stays clear. You hear it in the made video, not in the preview."
-          action={<button type="button" className="btn sm ghost" onClick={() => onChange({ ...spec, music: null })}>Remove</button>}>
-          <div className="music-track">
-            <PlayButton playing={audio.playing === "music"} onClick={() => audio.toggle("music", `/api/library/${spec.music!.trackId}/file`)} label={music || "the music"} />
-            <span className="grow small name">{music}</span>
-            <button type="button" className="btn sm" onClick={() => { audio.stop(); onMusic(); }}>Swap</button>
-          </div>
-          <label className="field story-volume"><span className="small">Volume: {Math.round(spec.music.volume * 100)}%</span>
-            <input type="range" min={0} max={1} step={0.05} value={spec.music.volume} onChange={(e) => onChange({ ...spec, music: { ...spec.music!, volume: Number(e.target.value) } })} />
-          </label>
-        </EditorSection>
-      )}
+      {plain && <PresenterSection spec={spec} onChange={onChange} />}
+      {filmSection}
+      {backgroundSection}
+      {subtitles}
+      {musicSection}
       {/* A demo is one recording: it has no scene changes to hear. */}
       {!spec.demo && <SoundSection spec={spec} onChange={onChange} library={sounds} />}
-      <StoryPlan spec={spec} creditsLeft={creditsLeft} music={music} initial={initial} before={before} recordingSeconds={spec.narration.kind === "upload" ? clock.duration : undefined} />
-      {picker === "library" && <LibraryPicker kind="scene" onClose={() => setPicker(null)}
-        onPick={(i) => { media.remember(i.id, libraryKnown(i)); setScene({ source: "library", libraryId: i.id, assetId: undefined }); setPicker(null); }} />}
-      {(picker === "image" || picker === "video") && <MediaPicker type={picker} allowUpload onClose={() => setPicker(null)}
-        onPick={(a) => { media.remember(a.id, { url: a.url, kind: a.mime.startsWith("video/") ? "video" : "image", duration: a.duration, name: a.name }); setScene({ source: "own", assetId: a.id, libraryId: undefined }); setPicker(null); }} />}
+      {plan}
+      {pickers}
     </div>
   );
 }
@@ -288,13 +360,16 @@ function Openings({ spec, onPick }: { spec: StorySpec; onPick: (text: string) =>
               {text === own && <span className="chip">Yours</span>}
             </button>
           ))}
-          {narrationCurrent(spec) && <span className="hint">Choosing another one records the voice again (see the price below).</span>}
+          {narrationCurrent(spec) && <span className="hint">Choosing another one records the voice again (see the price).</span>}
         </div>
       )}
     </div>
   );
 }
-function SceneInspector({ spec, index, scene, seconds, known, onChange, pick, onSplit, onMerge, onDelete, initial, before, allClips, presenter, sounds, onSpec }: {
+/** A part of the selected scene, for the phone's tools; without one, all of it. */
+type ScenePart = "words" | "picture" | "sound";
+function SceneInspector({ part, spec, index, scene, seconds, known, onChange, pick, onSplit, onMerge, onDelete, initial, before, allClips, presenter, sounds, onSpec }: {
+  part?: ScenePart;
   spec: StorySpec; index: number; scene: StoryScene; seconds: number; known: Record<string, Known>; initial: boolean; before?: StorySpec;
   /** The library's sound effects; `onSpec` changes the whole video (adding a sound switches sound effects on). */
   sounds: Map<string, LibraryItem>; onSpec: (spec: StorySpec) => void;
@@ -331,14 +406,15 @@ function SceneInspector({ spec, index, scene, seconds, known, onChange, pick, on
   const places = spec.places ?? [], place = placeOf(places, scene.place);
   return (
     <div className="inspector stack story-inspector" aria-label={`Scene ${index + 1}`}>
-      <div className="row between">
+      {!part && <div className="row between">
         <strong className="small">Scene {index + 1} of {spec.scenes.length}</strong>
         <span className="chip">{seconds.toFixed(1)} s</span>
-      </div>
+      </div>}
+      {(!part || part === "words") && <>
       {voice ? (
         <label className="field"><span className="small">Words (spoken)</span>
           <textarea className="textarea" rows={3} maxLength={600} value={scene.text} onChange={(e) => onChange({ text: e.target.value.replace(/\s+/g, " ") })} />
-          {narrationCurrent(spec) && <span className="hint">The voice is recorded: new words record it again (see the price below).</span>}
+          {narrationCurrent(spec) && <span className="hint">The voice is recorded: new words record it again (see the price).</span>}
           {shot && <span className="hint">{scene.speaker ? `${scene.speaker} says this in the shot` : "Said off screen in the shot"}{taken ? `: new words make the shot again (${creditsLabel(takePrice)}).` : "."}</span>}
         </label>
       ) : <span className="small strong-label">Words (from your recording)</span>}
@@ -365,10 +441,12 @@ function SceneInspector({ spec, index, scene, seconds, known, onChange, pick, on
         <button type="button" className="btn sm" disabled={index >= spec.scenes.length - 1} onClick={onMerge}><Merge size={14} aria-hidden="true" /> Merge with next</button>
         {voice && <button type="button" className="btn sm ghost danger" disabled={spec.scenes.length <= 1} onClick={onDelete}><Trash2 size={14} aria-hidden="true" /> Delete</button>}
       </div>
-      <hr />
+      </>}
+      {!part && <hr />}
+      {(!part || part === "picture") && <>
       {/* A demo's scene shows the app: what is done on it while the words are said (shared/demo.ts). */}
       {spec.demo && (demoCardOver(spec.demo.cards, index, spec.scenes.length)
-        ? <p className="notice small">The {demoCardOver(spec.demo.cards, index, spec.scenes.length) === "intro" ? "intro" : "outro"} card is on screen while these words are said, so nothing is done on the page. Change the card under The app, below.</p>
+        ? <p className="notice small">The {demoCardOver(spec.demo.cards, index, spec.scenes.length) === "intro" ? "intro" : "outro"} card is on screen while these words are said, so nothing is done on the page. Change the card under The app.</p>
         : <DemoSteps url={spec.demo.url} steps={scene.steps ?? []} seconds={seconds} index={index} onChange={(steps) => onChange({ steps })} />)}
       {!spec.demo && <>
       <span className="small strong-label">Picture of scene {index + 1}</span>
@@ -489,8 +567,9 @@ function SceneInspector({ spec, index, scene, seconds, known, onChange, pick, on
         </select>
         {index === 0 && <span className="hint">The first scene starts the video.</span>}
       </label>
-      <SceneSound spec={spec} index={index} scene={scene} library={sounds} onScene={onChange} onSpec={onSpec} />
       </>}
+      </>}
+      {!spec.demo && (!part || part === "sound") && <SceneSound spec={spec} index={index} scene={scene} library={sounds} onScene={onChange} onSpec={onSpec} />}
     </div>
   );
 }

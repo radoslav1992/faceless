@@ -58,6 +58,8 @@
 .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 @media (max-width: 960px) { .brief-grid { grid-template-columns: 1fr; } }
 @media (max-width: 520px) { .form-row { grid-template-columns: 1fr; } }
+/* On a phone, Edit opens the editor and has a row of its own. */
+.edit-video { flex: 1 0 100%; }
 /* A video's page: the player beside its posts. */
 .video-top { display: grid; grid-template-columns: minmax(240px, 340px) minmax(0, 420px); gap: 24px; align-items: start; }
 .video-top .phone-frame video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
