@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Clapperboard, PenSquare } from "lucide-react";
 import { useApi, usePoll, type Video } from "../lib";
 import { VideoCard, making } from "./video-ui";
@@ -14,7 +14,9 @@ const views = [
   { id: "failed", name: "Failed" },
 ] as const;
 export function VideosPage() {
-  const [view, setView] = useState<(typeof views)[number]["id"]>("all");
+  // Home links to one of the filters (?view=failed).
+  const [params] = useSearchParams();
+  const [view, setView] = useState<(typeof views)[number]["id"]>(() => views.find((v) => v.id === params.get("view"))?.id ?? "all");
   const { data, loading, reload } = useApi<{ videos: Video[]; counts: { making: number; review: number; failed: number; total: number } }>(`/videos?view=${view}&limit=100`);
   usePoll(() => { void reload(); }, 8000, !!data?.videos.some(making));
   const counts = data?.counts;

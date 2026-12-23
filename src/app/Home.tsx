@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowRight, PenSquare, Repeat, Scissors, Sparkles } from "lucide-react";
-import { useApi, useAuth, usePoll, number, when, type Series, type Video } from "../lib";
+import { ArrowRight, CircleAlert, PenSquare, Repeat, Scissors, Sparkles } from "lucide-react";
+import { useApi, useAuth, usePoll, when, type Series, type Video } from "../lib";
 import { VideoCard, making } from "./video-ui";
 import { CallOffer } from "./CallOffer";
 import { StyleArt } from "../art";
@@ -23,18 +23,38 @@ export function Home() {
   const list = videos.data?.videos || [];
   const review = list.filter((v) => v.status === "pending" && v.renderStatus === "ready");
   const next = (upcoming.data?.publications || []).filter((p) => p.status === "scheduled").slice(0, 5);
+  // What waits for approval has its own place at the top: the latest videos are the others.
+  const latest = list.filter((v) => !review.includes(v)).slice(0, 8);
+  const { making: inTheWorks = 0, failed = 0, review: waiting = 0 } = videos.data?.counts ?? {};
   const active = (series.data?.series || []).filter((s) => s.status === "active");
   const first = user?.name.split(" ")[0] || "there";
   return (
     <div className="page">
       <div className="page-head">
         <div><h1>Hi, {first}</h1><p>{active.length ? `${active.length} series on autopilot.` : "Make a video, clip a long one, or put a channel on autopilot."}</p></div>
-        <div className="toolbar">
+        <div className="toolbar home-actions">
+          {/* Beside the page, the sidebar has the same button; on phones it is in the menu, so it is here too. */}
+          <Link className="btn primary mobile-only" to="/app/create"><PenSquare size={18} aria-hidden="true" /> Create video</Link>
           <Link className="btn" to="/app/clips"><Scissors size={18} aria-hidden="true" /> Clip a video</Link>
           <Link className="btn" to="/app/series/new"><Repeat size={18} aria-hidden="true" /> New series</Link>
-          <Link className="btn primary" to="/app/create"><PenSquare size={18} aria-hidden="true" /> Create video</Link>
         </div>
       </div>
+
+      {(inTheWorks > 0 || failed > 0) && (
+        <p className="home-status small">
+          {inTheWorks > 0 && <Link to="/app/videos?view=making"><span className="spinner" aria-hidden="true" /> {inTheWorks === 1 ? "1 video is being made" : `${inTheWorks} videos are being made`}</Link>}
+          {failed > 0 && <Link className="bad" to="/app/videos?view=failed"><CircleAlert size={15} aria-hidden="true" /> {failed === 1 ? "1 video couldn't be made" : `${failed} videos couldn't be made`}</Link>}
+        </p>
+      )}
+
+      {review.length > 0 && (
+        <section className="stack" style={{ marginBottom: 28 }}>
+          <div className="row between"><h2 style={{ fontSize: 20 }}>Needs your review</h2>
+            {waiting > review.length && <Link className="small text-link" to="/app/videos?view=review">{`All ${waiting}`} <ArrowRight size={14} aria-hidden="true" /></Link>}
+          </div>
+          <div className="video-grid">{review.map((v) => <VideoCard key={v.id} video={v} />)}</div>
+        </section>
+      )}
 
       {!list.length && !videos.loading && !(series.data?.series.length) && (
         <div className="card glow stack" style={{ gap: 16, marginBottom: 22 }}>
@@ -52,19 +72,6 @@ export function Home() {
       )}
 
       <CallOffer place="home" />
-
-      <div className="grid three" style={{ marginBottom: 22 }}>
-        <div className="card stat"><span className="muted small">Credits left</span><strong>{user ? number(Math.max(0, user.limit - user.used)) : "–"}</strong><Link className="small text-link" to="/app/billing">{user?.plan === "free" ? "Upgrade" : "Add credits"}</Link></div>
-        <div className="card stat"><span className="muted small">Being made</span><strong>{videos.data?.counts.making ?? "–"}</strong><span className="small muted">{videos.data?.counts.failed ? `${videos.data.counts.failed} failed` : "videos in progress"}</span></div>
-        <div className="card stat"><span className="muted small">Waiting for review</span><strong>{videos.data?.counts.review ?? "–"}</strong><span className="small muted">approve to post</span></div>
-      </div>
-
-      {review.length > 0 && (
-        <section className="stack" style={{ marginBottom: 28 }}>
-          <div className="row between"><h2 style={{ fontSize: 20 }}>Needs your review</h2></div>
-          <div className="video-grid">{review.map((v) => <VideoCard key={v.id} video={v} />)}</div>
-        </section>
-      )}
 
       <div className="grid two" style={{ alignItems: "start", marginBottom: 28 }}>
         <section className="card stack">
@@ -88,10 +95,10 @@ export function Home() {
         </section>
       </div>
 
-      {list.length > 0 && (
+      {latest.length > 0 && (
         <section className="stack">
           <div className="row between"><h2 style={{ fontSize: 20 }}>Latest videos</h2><Link className="small text-link" to="/app/videos">All videos <ArrowRight size={14} aria-hidden="true" /></Link></div>
-          <div className="video-grid">{list.slice(0, 8).map((v) => <VideoCard key={v.id} video={v} />)}</div>
+          <div className="video-grid">{latest.map((v) => <VideoCard key={v.id} video={v} />)}</div>
         </section>
       )}
     </div>
