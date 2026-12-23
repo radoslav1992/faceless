@@ -49,13 +49,25 @@
 
 /* Video cards (Videos, a series' episodes, Home) */
 .video-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 18px; }
+@media (max-width: 520px) { .video-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 12px; } }
+/* Home: what is being made and what failed, in one line (nothing when neither). */
+.home-status { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: -8px 0 22px; }
+.home-status a { display: inline-flex; align-items: center; gap: 7px; min-height: 28px; color: var(--muted); text-decoration: none; }
+.home-status a:hover { color: var(--text); text-decoration: underline; }
+.home-status .bad { color: #ff9a9d; }
+.home-status .spinner { width: 14px; height: 14px; }
+@media (max-width: 520px) {
+  .home-actions { display: grid; grid-template-columns: 1fr 1fr; width: 100%; }
+  .home-actions .primary { grid-column: 1 / -1; }
+  .home-actions .btn { padding-inline: 12px; }
+}
 .video-card { display: flex; flex-direction: column; gap: 8px; text-decoration: none; color: var(--text); min-width: 0; }
 .video-card .cover { position: relative; aspect-ratio: 9 / 16; border-radius: 16px; overflow: hidden; background: var(--surface-2); border: 1px solid var(--line); transition: border-color 0.15s, transform 0.15s; }
 .video-card:hover .cover { border-color: var(--brand-line); transform: translateY(-2px); }
 .video-card .cover img { width: 100%; height: 100%; object-fit: cover; }
 .video-card .cover .making { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 14px; color: var(--muted); font-size: 13px; background: radial-gradient(80% 60% at 50% 40%, rgba(184, 245, 58, 0.12), transparent), var(--surface-2); }
 .video-card .cover .making .spinner { color: var(--brand); margin: 0 auto 8px; }
-.video-card .cover .chip { position: absolute; top: 8px; left: 8px; }
+.video-card .cover .chip { position: absolute; top: 8px; left: 8px; background: rgba(11, 13, 12, 0.82); }
 .video-card .cover .length { position: absolute; bottom: 8px; right: 8px; background: rgba(0, 0, 0, 0.6); color: #fff; font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 6px; }
 .video-card strong { font-size: 14px; line-height: 1.3; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .video-card small { color: var(--muted); font-size: 12.5px; }

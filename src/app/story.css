@@ -81,7 +81,8 @@
 .tl-edge:hover::after, .tl-edge:focus-visible::after { background: var(--brand); }
 .tl-edge:focus-visible { outline: 2px solid var(--focus); }
 .tl-caption { background: #fff4c2; color: #5b4a00; border-color: #efdf96; top: 8px; bottom: 8px; padding: 0 5px; font-weight: 600; }
-.tl-caption b { color: var(--brand-ink); font-weight: 800; }
+/* The key word as a lime marker: lime letters can't be read on the light clip. */
+.tl-caption b { background: var(--brand); color: var(--on-brand); font-weight: 800; border-radius: 3px; padding: 0 3px; }
 .tl-caption.selected { border-color: var(--brand); }
 .tl-voice { background: #e6e9fe; color: #3140b8; cursor: default; }
 .tl-voice.estimated { background: repeating-linear-gradient(135deg, #e6e9fe 0 8px, #f1f3ff 8px 16px); }

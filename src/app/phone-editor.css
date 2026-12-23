@@ -1,0 +1,66 @@
+/* The video editor on a phone (PhoneEditor.tsx): the whole screen, from the price at the top to the tools at the bottom. */
+html:has(.phone-editor) { overflow: hidden; }
+/* Messages stand under the top bar, never on the button that saves. */
+html:has(.phone-editor) .toasts { top: 62px; }
+.main:has(.phone-editor) > .topbar, .main:has(.phone-editor) > .banner { display: none; }
+.phone-editor { position: fixed; z-index: 30; left: 0; right: 0; top: var(--pe-top, 0); height: var(--pe-h, 100dvh); display: flex; flex-direction: column; background: var(--bg); outline: none; --pe-panel: clamp(200px, 38%, 330px); }
+/* A tool that changes nothing the preview shows has its place. (The preview stays, unseen: it holds the voice.) */
+.phone-editor[class*="over-"] .pe-view, .phone-editor.over-all .pe-strip { display: none; }
+.phone-editor[class*="over-"] .pe-panel { flex: 1; min-height: 0; }
+
+.pe-top { flex: none; display: flex; align-items: center; gap: 4px; padding: 6px 10px 6px 6px; }
+.pe-top h1 { flex: 1; min-width: 0; font-size: 16px; line-height: 1.2; letter-spacing: 0; font-family: var(--font); font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pe-top .btn.icon { width: 44px; height: 44px; padding: 0; flex: none; }
+.pe-top .btn.primary { flex: none; min-height: 44px; padding: 6px 16px; font-size: 14px; white-space: nowrap; box-shadow: none; }
+.pe-notice { flex: none; padding: 0 12px 6px; max-height: 30%; overflow-y: auto; }
+.pe-notice .notice { margin: 0; }
+
+/* The preview takes the height that is left; the play button and the time stand beside it. */
+.pe-view { flex: 1; min-height: 0; display: flex; justify-content: center; padding: 2px 0; position: relative; }
+.phone-editor .phone-frame { width: auto; height: 100%; border-radius: 16px; box-shadow: none; }
+.phone-editor .story-preview .sp-play { display: none; }
+.phone-editor .story-preview .sp-pending { padding: 14% 8% 40%; }
+.phone-editor .story-preview .sp-pending span { font-size: 10px; letter-spacing: 0; }
+.phone-editor .story-preview .sp-pending p { font-size: 12px; -webkit-line-clamp: 5; }
+.pe-clock { position: absolute; left: 12px; bottom: 6px; display: grid; justify-items: start; gap: 6px; font-size: 12px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pe-clock .btn.icon { width: 46px; height: 46px; padding: 0; border-radius: 50%; }
+.pe-clock span { white-space: nowrap; }
+
+.pe-strip, .pe-tools { flex: none; display: flex; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
+.pe-strip::-webkit-scrollbar, .pe-tools::-webkit-scrollbar { display: none; }
+.pe-strip { gap: 8px; padding: 8px 12px; }
+.pe-strip button { flex: none; position: relative; width: 76px; height: 56px; padding: 0; overflow: hidden; border: 1px solid var(--line-2); border-radius: 12px; background: var(--surface-2) center 25% / cover; color: #fff; font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
+.pe-strip button[aria-pressed="true"] { border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand); }
+.pe-strip button:not(.bare)::before { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0, 0, 0, 0.35), rgba(0, 0, 0, 0) 40%, rgba(0, 0, 0, 0.7)); }
+.pe-n { position: absolute; left: 7px; top: 4px; }
+.pe-len { position: absolute; right: 6px; bottom: 5px; font-variant-numeric: tabular-nums; }
+.pe-said { position: absolute; inset: 5px 6px auto 21px; height: 29px; overflow: hidden; text-align: left; font-size: 10.5px; font-weight: 500; line-height: 1.35; color: var(--muted); overflow-wrap: anywhere; }
+.pe-played { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--brand); transform: scaleX(0); transform-origin: 0 50%; }
+
+.pe-panel { flex: 0 0 var(--pe-panel); overflow-y: auto; overscroll-behavior: contain; border-top: 1px solid var(--line); padding: 12px 14px 18px; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+.pe-tool { display: flex; flex-direction: column; gap: 18px; }
+.pe-tool[hidden] { display: none; }
+/* The desktop's cards and sections, without their frames: the panel is one already. */
+.pe-panel .inspector, .pe-panel .card.flat { background: none; border: 0; padding: 0; border-radius: 0; }
+.pe-panel .editor-section { border-top: 0; margin-top: 0; padding-top: 0; }
+.pe-panel .editor-section + .editor-section, .pe-panel .inspector + .editor-section { border-top: 1px solid var(--line); padding-top: 16px; }
+.pe-panel .st-timeline { border: 0; padding: 0; background: none; }
+.pe-panel .tl-play, .pe-panel .tl-timecode { display: none; }
+/* Under 16px, a phone zooms the page in when a field is tapped. */
+.pe-panel .input, .pe-panel .textarea, .pe-panel .select, .pe-panel .story-inspector .textarea { font-size: 16px; }
+.pe-panel .btn.sm, .pe-panel .word-chip, .pe-panel .small-seg button { min-height: 38px; }
+.pe-panel .btn.sm.icon, .pe-panel .demo-step .btn.icon { min-width: 38px; }
+.pe-panel .word-chip { font-size: 15px; padding: 4px 10px; }
+.pe-panel .style-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.pe-panel .style-about { display: none; }
+.pe-panel .style-tile { padding: 4px 4px 7px; }
+
+.pe-tools { gap: 2px; padding: 5px 6px 8px; border-top: 1px solid var(--line); background: var(--bg-2); }
+.pe-tools button { flex: 1 0 68px; min-height: 52px; display: grid; justify-items: center; align-content: center; gap: 4px; padding: 0 4px; border: 0; border-radius: 12px; background: none; color: var(--muted); font: inherit; font-size: 12px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.pe-tools button[aria-pressed="true"] { background: var(--surface-3); color: var(--text); }
+.pe-tools button[aria-pressed="true"] svg { color: var(--brand); }
+.phone-editor button:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
+
+/* While the keyboard is open: the preview, and what is being typed. */
+.phone-editor.typing .pe-strip, .phone-editor.typing .pe-tools, .phone-editor.typing .pe-notice { display: none; }
+.phone-editor.typing { --pe-panel: 52%; }

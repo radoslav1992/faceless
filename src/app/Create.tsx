@@ -2,13 +2,14 @@ import { t as say } from "../../shared/i18n";
 import { SITE } from "../../shared/site";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { ArrowLeft, ImagePlus, Link2, Repeat, Search, Wand2, X } from "lucide-react";
+import { ArrowLeft, ImagePlus, Link2, Repeat, Search, Pencil, Wand2, X } from "lucide-react";
 import { api, errorText, fileUrl, newKey, post, useAuth, useAvatars, useVoices } from "../lib";
 import { Switch, useToast } from "../ui";
 import { StyleArt } from "../art";
 import { ExampleVideo, useExamples } from "../examples";
 import { StoryStylePicker } from "./StoryStyles";
 import { VideoEditor } from "./EditVideo";
+import { usePhoneEditor } from "./PhoneEditor";
 import { creditBlock, CreditBlockNotice, MediaPicker, MusicChoice, UploadButton, useOfferedVoice, VoiceSelect } from "./pickers";
 import { AvatarFace, AvatarPicker } from "./presenter-ui";
 import { categories, isPresenter, isTemplate, isTest, seriesTemplates, templateIds, templates, type CategoryId, type TemplateId } from "../../shared/templates";
@@ -176,6 +177,12 @@ export function Create() {
   const template = isTemplate(param) && (!isTest(param) || !!user?.admin) ? param : null;
   const [form, setForm] = useState<Form>(() => formFor(template || "facts", params.get("prompt") || ""));
   const [spec, setSpec] = useState<StorySpec | null>(null);
+  // On a phone the draft's editor is a screen of its own over the brief: opened for each new draft, closed by going
+  // back, and the draft stays until another one is written.
+  const editor = usePhoneEditor();
+  const [drafts, setDrafts] = useState(0);
+  useEffect(() => { if (drafts && template && editor.phone && !editor.open) editor.show(); }, [drafts]); // eslint-disable-line react-hooks/exhaustive-deps -- once per draft
+  const opened = editor.phone && !editor.open ? null : spec;
   const [writing, setWriting] = useState(false);
   const [making, setMaking] = useState(false);
   // A product ad's page (server/product-import.ts): its link, and whether it is being read.
@@ -201,7 +208,7 @@ export function Create() {
     // A draft the assistant wrote (src/app/Agent.tsx) opens in the editor as it is.
     const drafted = params.get("agentDraft");
     if (drafted) {
-      api<{ spec: StorySpec }>(`/agent/drafts/${encodeURIComponent(drafted)}`).then((d) => setSpec(d.spec)).catch((e) => toast(errorText(e), "bad"));
+      api<{ spec: StorySpec }>(`/agent/drafts/${encodeURIComponent(drafted)}`).then((d) => { setSpec(d.spec); setDrafts((n) => n + 1); }).catch((e) => toast(errorText(e), "bad"));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the style changes
   }, [template]);
@@ -273,6 +280,7 @@ export function Create() {
         ...(peopled && { people: { assets: form.people, consent: true } }),
       });
       setSpec(draft);
+      setDrafts((n) => n + 1);
       window.scrollTo({ top: 0 });
     } catch (e) {
       toast(errorText(e), "bad");
@@ -280,8 +288,8 @@ export function Create() {
       setWriting(false);
     }
   };
-  const cost = useMemo(() => (spec ? specCredits(spec, true) : demo ? videoCredits(form.ownWords ? speechSeconds(form.script) : form.seconds) : ad ? adCredits(form.seconds, adModel) : avatarVideo ? videoCredits(spoken) + presenterCredits(spoken, presenterQuality) : videoCredits(form.seconds)),
-    [spec, form.seconds, form.script, form.ownWords, adModel, ad, demo, avatarVideo, spoken, presenterQuality]);
+  const cost = useMemo(() => (opened ? specCredits(opened, true) : demo ? videoCredits(form.ownWords ? speechSeconds(form.script) : form.seconds) : ad ? adCredits(form.seconds, adModel) : avatarVideo ? videoCredits(spoken) + presenterCredits(spoken, presenterQuality) : videoCredits(form.seconds)),
+    [opened, form.seconds, form.script, form.ownWords, adModel, ad, demo, avatarVideo, spoken, presenterQuality]);
   const block = user ? creditBlock(user, cost) : null;
   const make = async () => {
     if (!spec) return;
@@ -305,7 +313,21 @@ export function Create() {
       </div>
     );
   }
-  if (spec) {
+  if (opened && spec) {
+    const makeButton = (big = false) => (
+      <button type="button" className={`btn primary${big ? " big" : ""}`} disabled={making || !!block} onClick={make}>{making ? <span className="spinner" aria-hidden="true" /> : null} Make video · {creditsLabel(cost)}</button>
+    );
+    // A demo drafted from the owner's own narration holds the steps they wrote in it: writing it again would lose them.
+    const again = (!spec.demo || !form.ownWords) && (
+      <button type="button" className="btn" disabled={writing} onClick={write}>{writing ? <span className="spinner" aria-hidden="true" /> : <Wand2 size={16} aria-hidden="true" />} Write again</button>
+    );
+    if (editor.phone) return (
+      <VideoEditor spec={spec} onChange={setSpec} initial creditsLeft={left} phone={{
+        title: spec.title || t.name, backLabel: "Back to the brief", onBack: editor.hide, action: makeButton(),
+        notice: block && <CreditBlockNotice block={block} />,
+        words: <div className="stack" style={{ gap: 10, alignItems: "start" }}><p className="muted small">Nothing is made or charged until you press Make video.</p>{again}</div>,
+      }} />
+    );
     return (
       <div className="page create">
         <div className="page-head">
@@ -315,15 +337,14 @@ export function Create() {
             <p>Edit anything below. Nothing is made or charged until you press Make video.{spec.demo ? " Choose each scene and add what happens on the page while its words are said; your app is recorded when the video is made." : oneShotOf(spec.product?.model) ? " The whole ad is filmed in one shot from your photos, after its voice is recorded." : spec.product ? " Every scene is a shot filmed from your photos: the price counts each one." : spec.film ? " Every scene is an AI clip: the price counts each one." : ""}</p>
           </div>
           <div className="toolbar">
-            {/* A demo drafted from the owner's own narration holds the steps they wrote in it: writing it again would lose them. */}
-            {(!spec.demo || !form.ownWords) && <button type="button" className="btn" disabled={writing} onClick={write}>{writing ? <span className="spinner" aria-hidden="true" /> : <Wand2 size={16} aria-hidden="true" />} Write again</button>}
-            <button type="button" className="btn primary" disabled={making || !!block} onClick={make}>{making ? <span className="spinner" aria-hidden="true" /> : null} Make video · {creditsLabel(cost)}</button>
+            {again}
+            {makeButton()}
           </div>
         </div>
         <CreditBlockNotice block={block} />
         <VideoEditor spec={spec} onChange={setSpec} initial creditsLeft={left} />
         <div className="row" style={{ justifyContent: "flex-end", marginTop: 20 }}>
-          <button type="button" className="btn primary big" disabled={making || !!block} onClick={make}>{making ? <span className="spinner" aria-hidden="true" /> : null} Make video · {creditsLabel(cost)}</button>
+          {makeButton(true)}
         </div>
       </div>
     );
@@ -338,6 +359,12 @@ export function Create() {
         </div>
         {seriesTemplates.includes(template) && <Link className="btn" to={`/app/series/new?template=${template}`}><Repeat size={16} aria-hidden="true" /> Make it a series</Link>}
       </div>
+      {spec && (
+        <div className="notice row wrap" style={{ gap: 10, marginBottom: 18 }}>
+          <span className="grow">Your draft is still here. Writing another one replaces it.</span>
+          <button type="button" className="btn" onClick={editor.show}><Pencil size={16} aria-hidden="true" /> Open the draft</button>
+        </div>
+      )}
       <div className="brief-grid">
         <div className="card stack">
           {t.kind === "script" && (
